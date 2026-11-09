@@ -26,6 +26,7 @@ import {
   ChevronRight,
   Pill,
   Pencil,
+  RotateCcw,
 } from 'lucide-react';
 
 export const TabVazifalar: React.FC<{
@@ -354,8 +355,11 @@ export const TabVazifalar: React.FC<{
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3 flex-1 min-w-0">
                     <button
-                      onClick={() => toggleTaskComplete(task.id)}
-                      className="mt-0.5 shrink-0"
+                      type="button"
+                      onClick={() => toggleTaskComplete(task.id, filter)}
+                      aria-label={isDone ? `Bajarishni bekor qilish: ${task.title}` : `Bajarildi deb belgilash: ${task.title}`}
+                      title={isDone ? "Bajarishni bekor qilish" : "Bajarildi deb belgilash"}
+                      className="mt-0.5 shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center focus-visible:ring-2 focus-visible:ring-sky-500 focus:outline-none rounded-lg"
                     >
                       {isDone ? (
                         <CheckCircle2 className="w-5 h-5 text-emerald-400" />
@@ -409,73 +413,121 @@ export const TabVazifalar: React.FC<{
                   {/* Actions Dropdown & Quick Edit Toggle */}
                   <div className="flex items-center gap-1 relative">
                     <button
+                      type="button"
                       onClick={() => openEditModal(task)}
                       className="text-slate-400 hover:text-sky-400 p-1.5 rounded-lg hover:bg-slate-800 transition-colors"
                       title="O'zgartirish / Tahrirlash"
+                      aria-label={`Tahrirlash: ${task.title}`}
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
 
                     <button
+                      type="button"
                       onClick={() =>
                         setActiveMenuTaskId(activeMenuTaskId === task.id ? null : task.id)
                       }
                       className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+                      aria-label="Amallar menyusi"
                     >
                       <MoreVertical className="w-4 h-4" />
                     </button>
 
                     {activeMenuTaskId === task.id && (
-                      <div className="absolute right-0 top-8 z-20 w-48 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl py-1 text-xs">
-                        <button
-                          onClick={() => openEditModal(task)}
-                          className="w-full text-left px-3 py-2 text-sky-300 hover:bg-slate-700 flex items-center gap-2 font-medium"
-                        >
-                          <Pencil className="w-3.5 h-3.5 text-sky-400" />
-                          Tahrirlash / O'zgartirish
-                        </button>
-                        <div className="border-t border-slate-700/80 my-0.5" />
-                        <button
-                          onClick={() => {
-                            postponeTask(task.id, 15);
-                            setActiveMenuTaskId(null);
-                          }}
-                          className="w-full text-left px-3 py-2 text-slate-200 hover:bg-slate-700 flex items-center gap-2"
-                        >
-                          <Clock className="w-3.5 h-3.5 text-amber-400" />
-                          +15 daqiqa surish
-                        </button>
-                        <button
-                          onClick={() => {
-                            postponeTask(task.id, 60);
-                            setActiveMenuTaskId(null);
-                          }}
-                          className="w-full text-left px-3 py-2 text-slate-200 hover:bg-slate-700 flex items-center gap-2"
-                        >
-                          <Clock className="w-3.5 h-3.5 text-amber-400" />
-                          +1 soat surish
-                        </button>
-                        <button
-                          onClick={() => {
-                            postponeTask(task.id, addDaysToYMD(todayStr, 1));
-                            setActiveMenuTaskId(null);
-                          }}
-                          className="w-full text-left px-3 py-2 text-slate-200 hover:bg-slate-700 flex items-center gap-2"
-                        >
-                          <Calendar className="w-3.5 h-3.5 text-sky-400" />
-                          Ertaga o'tkazish
-                        </button>
-                        <div className="border-t border-slate-700 my-1" />
-                        <button
-                          onClick={() => {
-                            deleteTask(task.id);
-                            setActiveMenuTaskId(null);
-                          }}
-                          className="w-full text-left px-3 py-2 text-rose-400 hover:bg-rose-500/10 flex items-center gap-2"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          O'chirish
-                        </button>
+                      <div className="absolute right-0 top-8 z-20 w-52 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl py-1 text-xs">
+                        {isDone ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                toggleTaskComplete(task.id, filter);
+                                setActiveMenuTaskId(null);
+                              }}
+                              className="w-full text-left px-3 py-2 text-amber-300 hover:bg-slate-700 flex items-center gap-2 font-medium"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                              Bajarishni bekor qilish
+                            </button>
+                            <div className="border-t border-slate-700/80 my-0.5" />
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(task)}
+                              className="w-full text-left px-3 py-2 text-slate-200 hover:bg-slate-700 flex items-center gap-2"
+                            >
+                              <Pencil className="w-3.5 h-3.5 text-sky-400" />
+                              Tahrirlash / O'zgartirish
+                            </button>
+                            <div className="border-t border-slate-700 my-1" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                deleteTask(task.id);
+                                setActiveMenuTaskId(null);
+                              }}
+                              className="w-full text-left px-3 py-2 text-rose-400 hover:bg-rose-500/10 flex items-center gap-2"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              O'chirish
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(task)}
+                              className="w-full text-left px-3 py-2 text-sky-300 hover:bg-slate-700 flex items-center gap-2 font-medium"
+                            >
+                              <Pencil className="w-3.5 h-3.5 text-sky-400" />
+                              Tahrirlash / O'zgartirish
+                            </button>
+                            <div className="border-t border-slate-700/80 my-0.5" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                postponeTask(task.id, 15);
+                                setActiveMenuTaskId(null);
+                              }}
+                              className="w-full text-left px-3 py-2 text-slate-200 hover:bg-slate-700 flex items-center gap-2"
+                            >
+                              <Clock className="w-3.5 h-3.5 text-amber-400" />
+                              +15 daqiqa surish
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                postponeTask(task.id, 60);
+                                setActiveMenuTaskId(null);
+                              }}
+                              className="w-full text-left px-3 py-2 text-slate-200 hover:bg-slate-700 flex items-center gap-2"
+                            >
+                              <Clock className="w-3.5 h-3.5 text-amber-400" />
+                              +1 soat surish
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                postponeTask(task.id, addDaysToYMD(todayStr, 1));
+                                setActiveMenuTaskId(null);
+                              }}
+                              className="w-full text-left px-3 py-2 text-slate-200 hover:bg-slate-700 flex items-center gap-2"
+                            >
+                              <Calendar className="w-3.5 h-3.5 text-sky-400" />
+                              Ertaga o'tkazish
+                            </button>
+                            <div className="border-t border-slate-700 my-1" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                deleteTask(task.id);
+                                setActiveMenuTaskId(null);
+                              }}
+                              className="w-full text-left px-3 py-2 text-rose-400 hover:bg-rose-500/10 flex items-center gap-2"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              O'chirish
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>

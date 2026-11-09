@@ -18,6 +18,16 @@ export interface Task {
   isArchived?: boolean;
 }
 
+export interface TaskUndoState {
+  taskId: string;
+  taskTitle: string;
+  previousStatus: TaskStatus;
+  previousCompletedAt?: string;
+  actionType: 'completed' | 'uncompleted';
+  message: string;
+  timestamp: number;
+}
+
 export type HabitFrequency = 'daily' | 'weekly_target' | 'specific_days';
 export type HabitType = 'general' | 'supplement_health';
 

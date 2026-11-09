@@ -993,6 +993,12 @@ export function calculatePostponedTask(
   now: Date = new Date(),
   timezone: string = 'Asia/Tashkent'
 ): Partial<Task> | null {
+  // Bajarilgan (completed) vazifani bevosita postpone qilish qat'iyan rad etiladi;
+  // foydalanuvchi avval bajarishni bekor qilishi lozim.
+  if (task.status === 'completed') {
+    return null;
+  }
+
   if (typeof minutesOrDate === 'string') {
     const trimmed = minutesOrDate.trim();
     if (!isValidYMD(trimmed)) {

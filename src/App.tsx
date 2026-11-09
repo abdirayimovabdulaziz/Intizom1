@@ -8,6 +8,7 @@ import { AppProvider, useApp } from './context/AppContext';
 import { SyncProvider } from './context/SyncContext';
 import { SyncModals } from './components/miniapp/SyncModals';
 import { NotificationBanner } from './components/NotificationBanner';
+import { TaskUndoToast } from './components/common/TaskUndoToast';
 import { BotChatSimulator } from './components/BotChatSimulator';
 import { MiniAppContainer } from './components/miniapp/MiniAppContainer';
 import { initTelegramWebApp } from './utils/telegram';
@@ -30,6 +31,7 @@ function MainLayout() {
       className="w-full bg-[#090d16] text-slate-100 flex flex-col font-sans antialiased overflow-hidden select-none"
     >
       <NotificationBanner />
+      <TaskUndoToast />
 
       <main className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
         {displayMode === 'bot' ? (

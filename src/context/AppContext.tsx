@@ -14,6 +14,8 @@ import {
   BotInlineAction,
   GoalInternalHabit,
   GoalProgressLog,
+  TaskUndoState,
+  TaskStatus,
 } from '../types';
 import {
   formatDateYMD,
@@ -67,7 +69,10 @@ interface AppContextType {
   setActiveTab: (tab: MiniAppTab) => void;
   addTask: (task: Omit<Task, 'id'>) => Task;
   updateTask: (id: string, updates: Partial<Task>) => void;
-  toggleTaskComplete: (id: string) => void;
+  toggleTaskComplete: (id: string, filterContext?: string) => void;
+  taskUndo: TaskUndoState | null;
+  undoTaskAction: () => void;
+  dismissTaskUndo: () => void;
   postponeTask: (id: string, minutesOrDate: number | string) => void;
   deleteTask: (id: string, permanent?: boolean) => void;
   restoreTask: (id: string) => void;
@@ -173,6 +178,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return defaultTasks;
     }
   });
+
+  const [taskUndo, setTaskUndo] = useState<TaskUndoState | null>(null);
+
+  useEffect(() => {
+    if (!taskUndo) return;
+    const timer = setTimeout(() => {
+      setTaskUndo(null);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [taskUndo]);
 
   const [domainState, domainDispatch] = useReducer(
     domainReducer,
@@ -333,31 +348,94 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     triggerHaptic('light');
   };
 
-  const toggleTaskComplete = (id: string) => {
+  const toggleTaskComplete = (id: string, filterContext?: string) => {
     const targetTask = tasks.find(t => t.id === id);
     if (!targetTask) return;
 
-    const isDone = targetTask.status === 'completed';
+    const isCurrentlyDone = targetTask.status === 'completed';
+    const newStatus: TaskStatus = isCurrentlyDone ? 'pending' : 'completed';
+    const newCompletedAt = isCurrentlyDone ? undefined : new Date().toISOString();
+
+    const previousStatus = targetTask.status;
+    const previousCompletedAt = targetTask.completedAt;
+
     // Trigger haptic strictly outside of the state updater
-    triggerHaptic(isDone ? 'selection' : 'success');
+    triggerHaptic(isCurrentlyDone ? 'selection' : 'success');
 
     setTasks(prev =>
       prev.map(t => {
         if (t.id === id) {
           return {
             ...t,
-            status: isDone ? 'pending' : 'completed',
-            completedAt: isDone ? undefined : new Date().toISOString(),
+            status: newStatus,
+            completedAt: newCompletedAt,
           };
         }
         return t;
       })
     );
+
+    // Build explanatory feedback message, especially when task disappears due to filtering
+    let msg = '';
+    if (!isCurrentlyDone) {
+      if (filterContext === 'kelgusi') {
+        msg = `“${targetTask.title}” bajarildi (“Bajarilgan” bo‘limiga o‘tkazildi)`;
+      } else {
+        msg = `“${targetTask.title}” bajarildi deb belgilandi`;
+      }
+    } else {
+      if (filterContext === 'bajarilgan' || filterContext === 'kalendar_bajarilgan') {
+        msg = `“${targetTask.title}” bajarilishi bekor qilindi (“Bugun / Kelgusi” ro‘yxatiga qaytarildi)`;
+      } else {
+        msg = `“${targetTask.title}” bajarilishi bekor qilindi (kutilayotganga qaytarildi)`;
+      }
+    }
+
+    setTaskUndo({
+      taskId: id,
+      taskTitle: targetTask.title,
+      previousStatus,
+      previousCompletedAt,
+      actionType: isCurrentlyDone ? 'uncompleted' : 'completed',
+      message: msg,
+      timestamp: Date.now(),
+    });
+  };
+
+  const undoTaskAction = () => {
+    if (!taskUndo) return;
+    const { taskId, previousStatus, previousCompletedAt } = taskUndo;
+
+    setTasks(prev =>
+      prev.map(t => {
+        if (t.id === taskId) {
+          // Strictly restore only previous status and completedAt, preserving all other edited fields!
+          return {
+            ...t,
+            status: previousStatus,
+            completedAt: previousCompletedAt,
+          };
+        }
+        return t;
+      })
+    );
+
+    triggerHaptic('selection');
+    setTaskUndo(null);
+  };
+
+  const dismissTaskUndo = () => {
+    setTaskUndo(null);
   };
 
   const postponeTask = (id: string, minutesOrDate: number | string) => {
     const targetTask = tasks.find(t => t.id === id);
     if (!targetTask) return;
+
+    // RULE 2: Completed tasks must NOT be postponed directly; completion must be undone first
+    if (targetTask.status === 'completed') {
+      return;
+    }
 
     const now = new Date();
     const updates = calculatePostponedTask(targetTask, minutesOrDate, now, settings.timezone);
@@ -1877,6 +1955,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addTask,
         updateTask,
         toggleTaskComplete,
+        taskUndo,
+        undoTaskAction,
+        dismissTaskUndo,
         postponeTask,
         deleteTask,
         restoreTask,

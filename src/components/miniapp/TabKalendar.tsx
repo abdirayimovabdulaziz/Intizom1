@@ -653,20 +653,35 @@ export const TabKalendar: React.FC = () => {
             {completedTasks.map(task => (
               <div
                 key={task.id}
-                className="flex items-center justify-between p-3 rounded-xl bg-slate-900/40 border border-slate-800 text-slate-400"
+                className="flex items-center justify-between p-3 rounded-xl bg-slate-900/40 border border-slate-800 text-slate-400 gap-2"
               >
                 <button
                   type="button"
                   onClick={() => {
                     triggerHaptic('selection', settings.reminderSound);
-                    toggleTaskComplete(task.id);
+                    toggleTaskComplete(task.id, 'kalendar_bajarilgan');
                   }}
+                  aria-label={`Bajarishni bekor qilish: ${task.title}`}
+                  title="Bajarishni bekor qilish"
                   className="flex items-center gap-3 flex-1 text-left min-w-0 min-h-[44px] focus-visible:ring-2 focus-visible:ring-sky-500 focus:outline-none rounded-lg"
                 >
                   <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
                   <p className="text-sm font-medium line-through truncate text-slate-400">
                     {task.title}
                   </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection', settings.reminderSound);
+                    toggleTaskComplete(task.id, 'kalendar_bajarilgan');
+                  }}
+                  aria-label={`Bajarishni bekor qilish: ${task.title}`}
+                  className="text-xs text-slate-400 hover:text-amber-400 px-3 py-2 min-h-[44px] rounded-xl hover:bg-slate-800 transition-colors focus-visible:ring-2 focus-visible:ring-amber-500 focus:outline-none shrink-0 flex items-center gap-1.5 font-medium"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Bajarishni bekor qilish</span>
                 </button>
               </div>
             ))}
