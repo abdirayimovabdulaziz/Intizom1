@@ -30,6 +30,7 @@ import {
   Settings,
   Download,
   Bell,
+  MessageCircle,
 } from 'lucide-react';
 
 import { SyncStatusBadge } from './SyncStatusBadge';
@@ -49,6 +50,7 @@ export const TabBoshSahifa: React.FC<{
     toggleTaskComplete,
     toggleHabitToday,
     setActiveTab,
+    setDisplayMode,
     runMorningKickoff,
     runEveningReflection,
     generateWeeklyReview,
@@ -86,7 +88,7 @@ export const TabBoshSahifa: React.FC<{
   // Overall Daily Completion
   const totalItemsToday = todaysTasks.length + todayHabits.length;
   const completedItemsToday = completedTasksToday.length + completedHabitsToday.length;
-  const completionPercentage = totalItemsToday > 0 ? Math.round((completedItemsToday / totalItemsToday) * 100) : 100;
+  const completionPercentage = totalItemsToday > 0 ? Math.round((completedItemsToday / totalItemsToday) * 100) : 0;
 
   // Next Upcoming Action
   const pendingTasksToday = todaysTasks.filter(t => t.status !== 'completed');
@@ -110,7 +112,7 @@ export const TabBoshSahifa: React.FC<{
       <div className="flex items-center justify-between pb-1">
         <div>
           <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
-            <span>{formatUzbekDateLabel(todayStr)}</span>
+            <span>{formatUzbekDateLabel(todayStr, undefined, todayStr)}</span>
             <span aria-hidden="true">·</span>
             <span>{settings.timezone.split(' ')[0]}</span>
             <span aria-hidden="true">·</span>
@@ -142,6 +144,20 @@ export const TabBoshSahifa: React.FC<{
         </button>
       </div>
 
+      {/* Opens the assistant chat: add anything by writing a plain sentence */}
+      <button
+        type="button"
+        onClick={() => setDisplayMode('bot')}
+        aria-label="Yordamchi chatini ochish"
+        className="w-full min-h-[48px] flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-slate-900/90 hover:bg-slate-800 border border-sky-500/30 text-left transition-all active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+      >
+        <MessageCircle className="w-5 h-5 text-sky-400 shrink-0" aria-hidden="true" />
+        <span className="flex-1 min-w-0 text-sm text-slate-300 truncate">
+          Yozib qo‘shing: “tushlik 45000”
+        </span>
+        <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
+      </button>
+
       {/* 2. Hero KPI Strip (4-in-1 Daily Dashboard Summary) */}
       <div className="bg-gradient-to-br from-slate-900 via-slate-800/95 to-slate-900 border border-slate-700/80 rounded-2xl p-4 shadow-sm space-y-3.5">
         <div className="flex items-center justify-between">
@@ -149,7 +165,9 @@ export const TabBoshSahifa: React.FC<{
             Kunlik umumiy progress
           </span>
           <span className="text-sm font-bold text-emerald-400 font-mono tabular-nums">
-            {completedItemsToday}/{totalItemsToday} bajarildi ({completionPercentage}%)
+            {totalItemsToday > 0
+              ? `${completedItemsToday}/${totalItemsToday} bajarildi (${completionPercentage}%)`
+              : 'Bugunga reja yo‘q'}
           </span>
         </div>
 

@@ -6,12 +6,21 @@ import {
   Bot,
   User,
   CheckCheck,
-  Smartphone,
+  ArrowLeft,
   CheckCircle,
   HelpCircle,
   RotateCcw,
   Zap,
 } from 'lucide-react';
+import { registerModalBackButton } from '../utils/telegram';
+
+const escapeHtml = (value: string): string =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 
 export const BotChatSimulator: React.FC = () => {
   const { messages, sendBotMessage, handleBotAction, isAiProcessing, setDisplayMode, setActiveTab } = useApp();
@@ -25,6 +34,16 @@ export const BotChatSimulator: React.FC = () => {
   useEffect(() => {
     scrollToBottom();
   }, [messages, isAiProcessing]);
+
+  const closeChat = () => {
+    setDisplayMode('miniapp');
+    setActiveTab('bosh_sahifa');
+  };
+  const closeChatRef = useRef(closeChat);
+  closeChatRef.current = closeChat;
+
+  // Telegram's own back button returns to the Mini App instead of closing it
+  useEffect(() => registerModalBackButton('bot-chat', () => closeChatRef.current()), []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,15 +93,13 @@ export const BotChatSimulator: React.FC = () => {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => {
-              setDisplayMode('miniapp');
-              setActiveTab('bosh_sahifa');
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition-all shadow-sm active:scale-95"
-            title="Telegram Mini App'ni ochish"
+            type="button"
+            onClick={closeChat}
+            className="min-h-[44px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition-all shadow-sm active:scale-95"
+            title="Bosh sahifaga qaytish"
           >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>Mini App</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Orqaga</span>
           </button>
         </div>
       </div>
@@ -135,8 +152,9 @@ export const BotChatSimulator: React.FC = () => {
                     {msg.text.split('\n').map((line, idx) => {
                       if (!line) return <div key={idx} className="h-1" />;
 
-                      // Render bold and highlight tags
-                      const formattedLine = line.replace(
+                      // Escape first (message text may contain user input, AI output or imported titles),
+                      // then render only our own bold / code markup.
+                      const formattedLine = escapeHtml(line).replace(
                         /\*\*(.*?)\*\*/g,
                         '<strong>$1</strong>'
                       ).replace(

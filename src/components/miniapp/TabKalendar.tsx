@@ -430,7 +430,7 @@ export const TabKalendar: React.FC = () => {
           </div>
           <div className="min-w-0">
             <h4 className="font-bold text-sm sm:text-base text-slate-100 truncate">
-              {formatUzbekDateLabel(selectedDate)}
+              {formatUzbekDateLabel(selectedDate, undefined, todayStr)}
             </h4>
             {selectedDate === todayStr && (
               <span className="text-[11px] text-sky-400 font-medium">Bugungi kun</span>
@@ -727,7 +727,7 @@ export const TabKalendar: React.FC = () => {
 
         {/* Date Range Subtitle */}
         <div className="text-xs text-slate-400">
-          Oraliq: <span className="text-slate-200 font-medium">{formatUzbekDateLabel(pStart)} – {formatUzbekDateLabel(pEnd)}</span>
+          Oraliq: <span className="text-slate-200 font-medium">{formatUzbekDateLabel(pStart, undefined, todayStr)} – {formatUzbekDateLabel(pEnd, undefined, todayStr)}</span>
         </div>
 
         {/* Metric Cards Grid */}

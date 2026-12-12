@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { formatDateYMD } from '../../utils/uzbekNlp';
 import { ModalSheet } from '../common/ModalSheet';
 import { triggerHaptic } from '../../utils/telegram';
+import { isValidYMD, getLastDayOfMonthYMD } from '../../utils/domainCalculations';
 import {
   Plus,
   Calendar,
@@ -73,7 +74,7 @@ export const TabMaqsadlar: React.FC<{
   const [startValue, setStartValue] = useState<number>(90);
   const [targetValue, setTargetValue] = useState<number>(300);
   const [unit, setUnit] = useState('bet');
-  const [deadline, setDeadline] = useState(`${todayStr.slice(0, 7)}-30`);
+  const [deadline, setDeadline] = useState(() => getLastDayOfMonthYMD(todayStr));
   const [notes, setNotes] = useState('');
 
   // Edit Goal Form State
@@ -261,11 +262,15 @@ export const TabMaqsadlar: React.FC<{
     setActiveGoalForHabitAdd(null);
   };
 
+  // Whole calendar days between today (in the user's timezone) and the deadline date.
+  // Both are YYYY-MM-DD strings, so device clock / UTC parsing can't shift the result.
   const getDaysLeft = (deadlineStr: string) => {
-    const target = new Date(deadlineStr);
-    const now = new Date();
-    const diff = Math.ceil((target.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-    return diff;
+    if (!isValidYMD(deadlineStr)) return 0;
+    const toUtcNoon = (ymd: string) => {
+      const [y, m, d] = ymd.split('-').map(Number);
+      return Date.UTC(y, m - 1, d, 12, 0, 0);
+    };
+    return Math.round((toUtcNoon(deadlineStr) - toUtcNoon(todayStr)) / (1000 * 60 * 60 * 24));
   };
 
   const activeGoals = goals.filter(g => !g.isArchived);

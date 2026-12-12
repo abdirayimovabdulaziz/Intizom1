@@ -106,8 +106,14 @@ export const TabHarajatlar: React.FC<{
   const monthTotalSom = monthExpenses.filter(e => e.currency !== 'USD').reduce((sum, e) => sum + e.amount, 0);
   const monthTotalUsd = monthExpenses.filter(e => e.currency === 'USD').reduce((sum, e) => sum + e.amount, 0);
 
-  const monthlyBudget = settings.monthlyExpenseBudget || 3500000;
-  const budgetUsagePercent = Math.min(100, Math.round((monthTotalSom / monthlyBudget) * 100));
+  // `??` keeps an explicit 0 budget (0 is a valid user choice, not "unset")
+  const monthlyBudget = settings.monthlyExpenseBudget ?? 3500000;
+  const budgetUsagePercent =
+    monthlyBudget > 0
+      ? Math.min(100, Math.round((monthTotalSom / monthlyBudget) * 100))
+      : monthTotalSom > 0
+      ? 100
+      : 0;
 
   // Category labels and icons
   const categoryMeta: Record<ExpenseCategory, { label: string; color: string }> = {

@@ -45,6 +45,18 @@ export const SyncStatusBadge: React.FC<{ compact?: boolean }> = ({ compact = fal
           label: 'Sinxronizatsiyada ziddiyat',
           bgColor: 'bg-rose-950/40 border-rose-500/40 text-rose-300',
         };
+      case 'rejected':
+        return {
+          icon: <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />,
+          label: 'Bulutga saqlanmadi — qurilmada saqlandi',
+          bgColor: 'bg-amber-950/40 border-amber-500/30 text-amber-300',
+        };
+      case 'account_switch':
+        return {
+          icon: <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />,
+          label: 'Akkaunt almashdi — tasdiqlash kutilmoqda',
+          bgColor: 'bg-amber-950/40 border-amber-500/30 text-amber-300',
+        };
       case 'unmigrated':
         return {
           icon: <Cloud className="w-3.5 h-3.5 text-sky-400" />,

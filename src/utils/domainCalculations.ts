@@ -96,6 +96,20 @@ export function addDaysToYMD(ymd: string, days: number): string {
 }
 
 /**
+ * Returns the last calendar day (YYYY-MM-DD) of the month containing the given YYYY-MM-DD date.
+ * e.g. 2027-02-10 -> 2027-02-28, 2028-02-10 -> 2028-02-29, 2026-04-03 -> 2026-04-30
+ */
+export function getLastDayOfMonthYMD(ymd: string): string {
+  const [y, m] = ymd.split('-').map(Number);
+  // Day 0 of the next month is the last day of this month
+  const dt = new Date(Date.UTC(y, m, 0, 12, 0, 0));
+  const year = dt.getUTCFullYear();
+  const month = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(dt.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
  * Validates whether a string is a strict YYYY-MM-DD format and a real calendar date.
  * Rejects "abc", "2026-02-31", "2026-13-01", etc. Handles leap years correctly.
  */
@@ -448,12 +462,37 @@ export const calculateInternalHabitStreak = calculateInternalHabitStats;
  * - all individual activity contributions indexed by activityId
  * - targetQuantity and hasQuantity rules
  */
+/**
+ * Migrates day records written by versions before the quantity-habit fix.
+ * Old code stored `manualCompleted: true` for quantity habits WITHOUT completing the day
+ * (completion was derived from quantity only). Under the current rule manualCompleted completes
+ * the day, so such records would fail validation everywhere (saves rejected, imports refused).
+ * For those records the stored `completed: false` is authoritative → drop the manual flag.
+ */
+export function migrateLegacyHabitHistory<T extends Habit>(habit: T): T {
+  if (!habit || !habit.hasQuantity || !habit.history || typeof habit.history !== 'object') return habit;
+  let changed = false;
+  const history: Record<string, HabitDayRecord> = {};
+  for (const [dateStr, rec] of Object.entries(habit.history)) {
+    if (rec && rec.manualCompleted === true && rec.completed === false) {
+      history[dateStr] = { ...rec, manualCompleted: false };
+      changed = true;
+    } else {
+      history[dateStr] = rec;
+    }
+  }
+  return changed ? { ...habit, history } : habit;
+}
+
 export function syncHabitDayRecord(
   currentRecord: HabitDayRecord | undefined,
   habit: Habit
 ): HabitDayRecord {
+  // Legacy records (no manualCompleted field): for quantity habits "completed" was always derived from
+  // the quantity, so it must not be re-interpreted as an explicit manual check.
   const manualCompleted =
-    currentRecord?.manualCompleted ?? (!currentRecord?.activityContributions ? !!currentRecord?.completed : false);
+    currentRecord?.manualCompleted ??
+    (!currentRecord?.activityContributions && !habit.hasQuantity ? !!currentRecord?.completed : false);
   const manualQuantity =
     currentRecord?.manualQuantity ?? (!currentRecord?.activityContributions ? (currentRecord?.quantity || 0) : 0);
 
@@ -468,8 +507,10 @@ export function syncHabitDayRecord(
   const newTotalQty = manualQuantity + totalActQty;
   const hasAnyActivity = Object.keys(actContributions).length > 0;
 
+  // A manual check ("✅ Bugun qabul qilindi" / checkbox) completes the day for quantity habits too.
+  const quantityReached = habit.targetQuantity ? newTotalQty >= habit.targetQuantity : newTotalQty > 0;
   const isCompleted = habit.hasQuantity
-    ? (habit.targetQuantity ? newTotalQty >= habit.targetQuantity : newTotalQty > 0)
+    ? manualCompleted || quantityReached
     : (manualCompleted || hasAnyActivity);
 
   return {
@@ -576,14 +617,25 @@ export function applyHabitCompletionStatus(
     };
   }
 
-  const updatedRecord = syncHabitDayRecord(
-    {
-      ...currentRecord,
-      manualCompleted: targetCompleted,
-      timestamp,
-    },
-    habit
-  );
+  const recordInput: HabitDayRecord = {
+    ...currentRecord,
+    completed: !!currentRecord?.completed,
+    manualCompleted: targetCompleted,
+    timestamp,
+  };
+  let updatedRecord = syncHabitDayRecord(recordInput, habit);
+
+  // Unchecking a quantity habit that is still complete only because of manually logged quantity:
+  // clear the manual quantity too, otherwise the checkbox could never be unchecked.
+  // (Activity contributions are left untouched; they are removed via their own activity.)
+  // Only do so when it actually un-completes the day: if activities alone reach the target, the
+  // day stays completed anyway and wiping the manual quantity would just lose data.
+  if (!targetCompleted && habit.hasQuantity && updatedRecord.completed && (updatedRecord.manualQuantity || 0) > 0) {
+    const withoutManualQty = syncHabitDayRecord({ ...recordInput, manualQuantity: 0 }, habit);
+    if (!withoutManualQty.completed) {
+      updatedRecord = withoutManualQty;
+    }
+  }
 
   const prevQty = currentRecord?.quantity || 0;
   const newQty = updatedRecord.quantity || 0;
@@ -603,12 +655,14 @@ export function applyHabitCompletionStatus(
     habit.bestStreak
   );
 
+  const bestStreak = resolveBestStreakAfterChange(habit, habit.history, updatedHistory, dateStr);
+
   const updatedHabit: Habit = {
     ...habit,
     history: updatedHistory,
     currentQuantityToday: newQty,
     streak: streakStats.streak,
-    bestStreak: streakStats.bestStreak,
+    bestStreak,
     weeklyCompletions: streakStats.weeklyCompletions,
   };
 
@@ -633,6 +687,42 @@ export function applyHabitCompletionStatus(
 }
 
 /**
+ * Best streak after a manual check/uncheck.
+ * If the stored bestStreak is fully explained by the history before the change, it is recomputed purely
+ * from the new history — so checking and then unchecking a day never leaves an inflated record.
+ * If the stored value is larger than anything the history explains (imported/legacy data), it is kept.
+ */
+function resolveBestStreakAfterChange(
+  habit: Habit,
+  previousHistory: Record<string, HabitDayRecord>,
+  nextHistory: Record<string, HabitDayRecord>,
+  referenceDateStr: string
+): number {
+  const existing = habit.bestStreak || 0;
+  const derivedBefore = calculateHabitStreakAndStats(
+    previousHistory,
+    habit.frequency,
+    habit.daysOfWeek,
+    habit.targetDaysPerWeek,
+    referenceDateStr,
+    0
+  ).bestStreak;
+  const derivedAfter = calculateHabitStreakAndStats(
+    nextHistory,
+    habit.frequency,
+    habit.daysOfWeek,
+    habit.targetDaysPerWeek,
+    referenceDateStr,
+    0
+  ).bestStreak;
+
+  if (existing <= derivedBefore) {
+    return derivedAfter;
+  }
+  return Math.max(existing, derivedAfter);
+}
+
+/**
  * Calculates updated habit and linked goal state for toggle action atomically
  */
 export function applyHabitToggle(
@@ -642,8 +732,10 @@ export function applyHabitToggle(
   timestamp: string
 ): { updatedHabit: Habit; updatedGoal?: Goal; willBeCompleted: boolean; actualDelta: number } {
   const currentRecord = habit.history[dateStr];
-  const currentManualDone =
-    currentRecord?.manualCompleted ?? (!currentRecord?.activityContributions ? !!currentRecord?.completed : false);
+  // Quantity habits: the checkbox reflects the day's completion, so toggle against it.
+  const currentManualDone = habit.hasQuantity
+    ? !!currentRecord?.completed
+    : currentRecord?.manualCompleted ?? (!currentRecord?.activityContributions ? !!currentRecord?.completed : false);
   const willBeCompleted = !currentManualDone;
   const { updatedHabit, updatedGoal, actualDelta } = applyHabitCompletionStatus(
     habit,
@@ -684,7 +776,7 @@ export function applyActivityContributionToHabit(
         (!currentRecord?.activityContributions ? (currentRecord?.quantity || 0) : 0),
       manualCompleted:
         currentRecord?.manualCompleted ??
-        (!currentRecord?.activityContributions ? !!currentRecord?.completed : false),
+        (!currentRecord?.activityContributions && !habit.hasQuantity ? !!currentRecord?.completed : false),
       activityContributions: nextContributions,
       timestamp: activity.createdAt,
     },
@@ -1566,7 +1658,7 @@ export function parseAndValidateBackup(
         }
       }
     }
-    candidateHabits = data.habits;
+    candidateHabits = data.habits.map((h: Habit) => migrateLegacyHabitHistory(h));
   }
 
   // 3. Candidate Goals

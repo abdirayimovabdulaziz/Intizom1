@@ -1,8 +1,11 @@
+import { randomBytes } from 'crypto';
+
 /**
  * Server Configuration & Security Validation Module
  * Enforces strict environment invariants between Production and Development/Test.
  */
 
+/** Kept only so production validation (and tests) can reject it if someone copies it into .env. */
 export const DEV_DEFAULT_SESSION_SECRET = 'kunlik-yordamchi-default-dev-secret-32-chars';
 
 export interface ServerConfig {
@@ -64,9 +67,11 @@ export function validateServerConfig(env: Record<string, string | undefined> = p
       }
     }
   } else {
-    // In dev / test, fallback to dev secret if not provided
+    // In dev / test, fall back to a random per-process secret if none is provided.
+    // (A fixed default committed to the repo would let anyone forge sessions on a server
+    // that was accidentally started without NODE_ENV=production.)
     if (!sessionSecret) {
-      sessionSecret = DEV_DEFAULT_SESSION_SECRET;
+      sessionSecret = randomBytes(32).toString('hex');
     }
   }
 

@@ -385,7 +385,7 @@ export const TabVazifalar: React.FC<{
                         {/* Date chip */}
                         <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 font-medium flex items-center gap-1 border border-slate-700">
                           <Calendar className="w-3 h-3 text-sky-400" />
-                          {formatUzbekDateLabel(task.date, task.time)}
+                          {formatUzbekDateLabel(task.date, task.time, todayStr)}
                         </span>
 
                         {/* Priority */}

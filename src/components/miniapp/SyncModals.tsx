@@ -82,7 +82,7 @@ export const SyncModals: React.FC = () => {
                 onClick={closeConflictModal}
                 className="text-xs text-slate-500 hover:text-slate-300 transition-colors py-1 px-2"
               >
-                Keyinroq hal qilish
+                Keyinroq hal qilish (yuqoridagi holat belgisini bosib qayta ochasiz)
               </button>
             </div>
           </div>
@@ -160,8 +160,9 @@ export const SyncModals: React.FC = () => {
                 <h3 className="text-sm font-bold text-slate-100">Boshqa Akkaunt Aniqlandi</h3>
                 <p className="text-xs text-slate-400 mt-1">
                   Ushbu qurilmadagi lokal ma'lumotlar avval boshqa Telegram akkauntiga ({switchedPreviousUser}) tegishli
-                  bo‘lgan. Hozirgi akkaunt (@{user?.username || user?.firstName || user?.id}) ma'lumotlari bilan chalkashmaslik
-                  uchun ular avtomatik yuklanmadi.
+                  bo‘lgan. Hozirgi akkaunt (@{user?.username || user?.firstName || user?.id}) ma'lumotlari bilan chalkashmasligi
+                  uchun sinxronlash to‘xtatildi. Davom etsangiz, avvalgi ma'lumotlar shu qurilmada zaxiraga olinadi va
+                  yangi akkaunt ma'lumotlari yuklanadi. Xohlasangiz, avval ularni fayl sifatida yuklab oling.
                 </p>
               </div>
             </div>
@@ -178,7 +179,7 @@ export const SyncModals: React.FC = () => {
 
               <button
                 type="button"
-                onClick={dismissAccountSwitchNotice}
+                onClick={() => void dismissAccountSwitchNotice()}
                 className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold shadow-md active:scale-95 transition-all"
               >
                 <span>Tushunarli, yangi akkaunt bilan davom etish</span>

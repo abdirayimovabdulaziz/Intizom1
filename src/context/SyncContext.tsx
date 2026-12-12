@@ -4,14 +4,22 @@ import {
   ConflictData,
   STORAGE_KEY_ACCOUNT_ID,
   STORAGE_KEY_CLOUD_REVISION,
+  STORAGE_KEY_LOCAL_DIRTY,
   apiAuthenticateTelegram,
   apiAuthenticateDemo,
   apiFetchCurrentUser,
   apiFetchCloudState,
   apiSaveCloudSnapshot,
+  backupKeyForAccount,
+  createOperationId,
+  decideStartupSync,
+  safeStorageGet,
+  safeStorageRemove,
+  safeStorageSet,
+  stableStringify,
 } from '../services/syncService';
-import { TelegramUser, UserSnapshot } from '../../server/types';
-import { useApp } from './AppContext';
+import { TelegramUser, UserSnapshot, UserSnapshotRecord } from '../../server/types';
+import { useApp, STORAGE_KEY_AUTO_BACKUP } from './AppContext';
 
 interface SyncContextType {
   syncStatus: SyncStatus;
@@ -29,10 +37,17 @@ interface SyncContextType {
   confirmMigrationToCloud: () => Promise<void>;
   closeConflictModal: () => void;
   closeMigrationModal: () => void;
-  dismissAccountSwitchNotice: () => void;
+  dismissAccountSwitchNotice: () => Promise<void>;
 }
 
 const SyncContext = createContext<SyncContextType | undefined>(undefined);
+
+/** A save that failed on the network: retried with the SAME operationId so the server can replay it. */
+interface PendingRetry {
+  operationId: string;
+  expectedRevision: number;
+  snapshot: UserSnapshot;
+}
 
 export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
@@ -44,18 +59,15 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
     settings,
     importDataFromJson,
     exportAllDataAsJson,
+    clearChatHistory,
   } = useApp();
 
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>('auth_required');
-  const [cloudRevision, setCloudRevision] = useState<number | null>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_CLOUD_REVISION);
-      return saved ? Number(saved) : null;
-    } catch {
-      return null;
-    }
+  const [syncStatus, setSyncStatusState] = useState<SyncStatus>('auth_required');
+  const [cloudRevision, setCloudRevisionState] = useState<number | null>(() => {
+    const saved = safeStorageGet(STORAGE_KEY_CLOUD_REVISION);
+    return saved !== null && saved !== '' && Number.isFinite(Number(saved)) ? Number(saved) : null;
   });
-  const [user, setUser] = useState<TelegramUser | null>(null);
+  const [user, setUserState] = useState<TelegramUser | null>(null);
   const [isLiveDatabase, setIsLiveDatabase] = useState(false);
   const [conflictData, setConflictData] = useState<ConflictData | null>(null);
 
@@ -64,383 +76,594 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isAccountSwitchModalOpen, setIsAccountSwitchModalOpen] = useState(false);
   const [switchedPreviousUser, setSwitchedPreviousUser] = useState<string | null>(null);
 
-  // References to keep latest state in async queues without stale closures
-  const stateRef = useRef({
-    tasks,
-    habits,
-    goals,
-    expenses,
-    activities,
-    settings,
-    cloudRevision,
-    user,
-    syncStatus,
-  });
+  // Latest domain data (updated every render; read by async code to avoid stale closures)
+  const dataRef = useRef({ tasks, habits, goals, expenses, activities, settings });
+  dataRef.current = { tasks, habits, goals, expenses, activities, settings };
 
-  stateRef.current = {
-    tasks,
-    habits,
-    goals,
-    expenses,
-    activities,
-    settings,
-    cloudRevision,
-    user,
-    syncStatus,
-  };
+  // Latest AppContext functions (the init effect runs once, so it must not capture the first render's copies)
+  const importRef = useRef(importDataFromJson);
+  importRef.current = importDataFromJson;
+  const exportRef = useRef(exportAllDataAsJson);
+  exportRef.current = exportAllDataAsJson;
+  const clearChatRef = useRef(clearChatHistory);
+  clearChatRef.current = clearChatHistory;
+
+  // Sync bookkeeping lives in refs that are updated SYNCHRONOUSLY, so a save chained right
+  // after another one already sees the new revision (state would only update on re-render).
+  const cloudRevisionRef = useRef<number | null>(cloudRevision);
+  const syncStatusRef = useRef<SyncStatus>(syncStatus);
+  const userRef = useRef<TelegramUser | null>(null);
 
   const isSavingRef = useRef(false);
   const pendingSaveRef = useRef(false);
   const retryCountRef = useRef(0);
-  const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const pendingRetryRef = useRef<PendingRetry | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isInitialLoadDoneRef = useRef(false);
+  /** Stable JSON of the last snapshot known to be identical to the cloud copy. */
+  const lastSyncedJsonRef = useRef<string | null>(null);
+  /** Set right before importing cloud data: the next data render is adopted as "in sync". */
+  const adoptNextSnapshotRef = useRef(false);
+  /** Local item count when the app started; a different count after the cloud fetch = edits made meanwhile. */
+  const itemsAtStartRef = useRef<number | null>(null);
+  /** The data effect has run once (the mount render); later runs before load completes are user edits. */
+  const firstDataRenderSeenRef = useRef(false);
+  const changedDuringLoadRef = useRef(false);
 
-  // Build current snapshot from context
+  const setStatus = useCallback((s: SyncStatus) => {
+    syncStatusRef.current = s;
+    setSyncStatusState(s);
+  }, []);
+
+  const setUser = useCallback((u: TelegramUser | null) => {
+    userRef.current = u;
+    setUserState(u);
+  }, []);
+
+  const commitRevision = useCallback((rev: number, accountId?: string) => {
+    cloudRevisionRef.current = rev;
+    setCloudRevisionState(rev);
+    safeStorageSet(STORAGE_KEY_CLOUD_REVISION, String(rev));
+    if (accountId) safeStorageSet(STORAGE_KEY_ACCOUNT_ID, accountId);
+  }, []);
+
+  const setDirty = useCallback((dirty: boolean) => {
+    if (dirty) safeStorageSet(STORAGE_KEY_LOCAL_DIRTY, '1');
+    else safeStorageRemove(STORAGE_KEY_LOCAL_DIRTY);
+  }, []);
+
   const getCurrentSnapshot = useCallback((): UserSnapshot => {
+    const d = dataRef.current;
     return {
-      tasks: stateRef.current.tasks,
-      habits: stateRef.current.habits,
-      goals: stateRef.current.goals,
-      expenses: stateRef.current.expenses,
-      activities: stateRef.current.activities,
-      settings: stateRef.current.settings,
+      tasks: d.tasks,
+      habits: d.habits,
+      goals: d.goals,
+      expenses: d.expenses,
+      activities: d.activities,
+      settings: d.settings,
     };
   }, []);
 
-  // Total local items count
   const getLocalItemsCount = useCallback((): number => {
-    const s = stateRef.current;
-    return s.tasks.length + s.habits.length + s.goals.length + s.expenses.length + s.activities.length;
+    const d = dataRef.current;
+    return d.tasks.length + d.habits.length + d.goals.length + d.expenses.length + d.activities.length;
   }, []);
 
-  // Atomic Sequential Save Execution
-  const executeSave = useCallback(async () => {
-    const { user: currentUser, cloudRevision: currentRev, syncStatus: currentStatus } = stateRef.current;
+  /** Imports a cloud snapshot, validating against the SNAPSHOT's own timezone. Returns false if rejected. */
+  const importSnapshot = useCallback((snapshot: UserSnapshot | Record<string, unknown>): boolean => {
+    const tz = (snapshot as any)?.settings?.timezone;
+    adoptNextSnapshotRef.current = true;
+    const result = importRef.current(JSON.stringify(snapshot), {
+      timezone: typeof tz === 'string' ? tz : undefined,
+    });
+    if (!result.success) {
+      adoptNextSnapshotRef.current = false;
+      console.warn('Cloud snapshot import rejected:', result.message);
+      return false;
+    }
+    return true;
+  }, []);
+
+  const openConflict = useCallback(
+    (data: ConflictData) => {
+      setConflictData(data);
+      setStatus('conflict');
+      setIsConflictModalOpen(true);
+    },
+    [setStatus]
+  );
+
+  // Atomic sequential save
+  const executeSave = useCallback(async (opts: { keepalive?: boolean } = {}): Promise<void> => {
+    const currentUser = userRef.current;
+    const currentStatus = syncStatusRef.current;
 
     if (!currentUser) return;
-    if (currentStatus === 'conflict' || currentStatus === 'unmigrated') return;
+    if (currentStatus === 'conflict' || currentStatus === 'unmigrated' || currentStatus === 'account_switch') return;
     if (isSavingRef.current) {
       pendingSaveRef.current = true;
       return;
     }
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+
+    // Retry of a request whose outcome is unknown: same operationId + same payload, so if the
+    // server already committed it we get an idempotent replay instead of a false conflict.
+    const retry = pendingRetryRef.current;
+    const attempt: PendingRetry =
+      retry && retry.expectedRevision === (cloudRevisionRef.current ?? 0)
+        ? retry
+        : {
+            operationId: createOperationId('op'),
+            expectedRevision: cloudRevisionRef.current ?? 0,
+            snapshot: getCurrentSnapshot(),
+          };
+    pendingRetryRef.current = null;
 
     isSavingRef.current = true;
-    setSyncStatus('saving');
+    setStatus('saving');
 
-    const expectedRevision = currentRev ?? 0;
-    const operationId = `op-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-    const snapshot = getCurrentSnapshot();
-
+    let res: Awaited<ReturnType<typeof apiSaveCloudSnapshot>>;
     try {
-      const res = await apiSaveCloudSnapshot({
-        expectedRevision,
-        operationId,
-        snapshot,
-      });
-
-      isSavingRef.current = false;
-
-      if (res.status === 'saved' || res.status === 'idempotent_replay') {
-        retryCountRef.current = 0;
-        const newRev = res.record.revision;
-        setCloudRevision(newRev);
-        localStorage.setItem(STORAGE_KEY_CLOUD_REVISION, String(newRev));
-        localStorage.setItem(STORAGE_KEY_ACCOUNT_ID, currentUser.id);
-        setSyncStatus('idle');
-
-        // If another save was queued while this one was in-flight, process it
-        if (pendingSaveRef.current) {
-          pendingSaveRef.current = false;
-          executeSave();
-        }
-      } else if (res.status === 'conflict') {
-        setSyncStatus('conflict');
-        setConflictData({
-          currentRevision: res.currentRevision,
-          serverRecord: res.serverRecord,
-        });
-        setIsConflictModalOpen(true);
-        pendingSaveRef.current = false;
-      } else if (res.status === 'unauthorized') {
-        setSyncStatus('auth_required');
-        pendingSaveRef.current = false;
-      } else {
-        // Network or server error
-        handleSaveError();
-      }
+      res = await apiSaveCloudSnapshot(attempt, { keepalive: opts.keepalive });
     } catch {
-      isSavingRef.current = false;
-      handleSaveError();
+      res = { status: 'error', error: 'network' };
     }
-  }, [getCurrentSnapshot]);
+    isSavingRef.current = false;
 
-  const handleSaveError = useCallback(() => {
-    setSyncStatus('offline');
-    if (retryCountRef.current < 3) {
-      retryCountRef.current += 1;
-      const delay = Math.pow(2, retryCountRef.current) * 1000;
-      setTimeout(() => {
-        if (navigator.onLine && stateRef.current.user) {
-          executeSave();
-        }
-      }, delay);
+    if (res.status === 'saved' || res.status === 'idempotent_replay') {
+      retryCountRef.current = 0;
+      commitRevision(res.record.revision, currentUser.id);
+      lastSyncedJsonRef.current = stableStringify(attempt.snapshot);
+      const stillDirty = stableStringify(getCurrentSnapshot()) !== lastSyncedJsonRef.current;
+      setDirty(stillDirty);
+      setStatus('idle');
+
+      // Anything changed while the request was in flight (or the replayed payload was older)?
+      if (pendingSaveRef.current || stillDirty) {
+        pendingSaveRef.current = false;
+        if (stillDirty) void executeSave();
+      }
+    } else if (res.status === 'conflict') {
+      pendingSaveRef.current = false;
+      openConflict({ currentRevision: res.currentRevision, serverRecord: res.serverRecord });
+    } else if (res.status === 'unauthorized') {
+      pendingSaveRef.current = false;
+      setStatus('auth_required');
+    } else if (res.status === 'rejected') {
+      // The server refused the data itself (validation). Retrying the same payload cannot help.
+      pendingSaveRef.current = false;
+      console.warn('Cloud save rejected by server validation:', res.error);
+      setStatus('rejected');
+    } else {
+      // Network / 5xx: outcome unknown → remember the attempt and retry it with backoff.
+      pendingRetryRef.current = attempt;
+      setStatus('offline');
+      if (retryCountRef.current < 3) {
+        retryCountRef.current += 1;
+        const delay = Math.pow(2, retryCountRef.current) * 1000;
+        retryTimerRef.current = setTimeout(() => {
+          retryTimerRef.current = null;
+          if (navigator.onLine && userRef.current) void executeSave();
+        }, delay);
+      }
     }
-  }, [executeSave]);
+  }, [commitRevision, getCurrentSnapshot, openConflict, setDirty, setStatus]);
 
-  // Debounced auto-save when domain data changes
-  const queueAutoSync = useCallback(() => {
-    if (!isInitialLoadDoneRef.current) return;
-    if (!stateRef.current.user) return;
-    if (stateRef.current.syncStatus === 'conflict' || stateRef.current.syncStatus === 'unmigrated') return;
-
+  const flushPendingSave = useCallback(() => {
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+      void executeSave({ keepalive: true });
     }
-
-    debounceTimerRef.current = setTimeout(() => {
-      executeSave();
-    }, 600);
   }, [executeSave]);
 
-  // Initial Authentication & Initial Cloud State Evaluation
+  // Track local changes: mark dirty (persisted, so the next launch knows) and debounce a save.
   useEffect(() => {
-    let isMounted = true;
+    if (!isInitialLoadDoneRef.current) {
+      // Still authenticating / fetching the cloud copy. The first run is just the mount render;
+      // any later run means the user edited something meanwhile — remember it so the startup
+      // decision does not treat local data as untouched.
+      if (firstDataRenderSeenRef.current) changedDuringLoadRef.current = true;
+      firstDataRenderSeenRef.current = true;
+      return;
+    }
+
+    const json = stableStringify(getCurrentSnapshot());
+    if (adoptNextSnapshotRef.current) {
+      // This render is the result of importing cloud data → identical to the cloud copy.
+      adoptNextSnapshotRef.current = false;
+      lastSyncedJsonRef.current = json;
+      setDirty(false);
+      return;
+    }
+    if (json === lastSyncedJsonRef.current) return;
+
+    setDirty(true);
+    if (!userRef.current) return;
+    const status = syncStatusRef.current;
+    if (status === 'conflict' || status === 'unmigrated' || status === 'account_switch') return;
+
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      void executeSave();
+    }, 600);
+  }, [tasks, habits, goals, expenses, activities, settings, executeSave, getCurrentSnapshot, setDirty]);
+
+  // Loads the authenticated user's cloud state and reconciles it with local data.
+  const reconcileWithCloud = useCallback(
+    async (authUser: TelegramUser, isMounted: () => boolean, forceTreatLocalAsForeign = false) => {
+      const cloudState = await apiFetchCloudState();
+      if (!isMounted()) return;
+
+      if (cloudState.isLiveDatabase !== undefined) setIsLiveDatabase(cloudState.isLiveDatabase);
+
+      if (!cloudState.success) {
+        setStatus('offline');
+        return;
+      }
+
+      const record = cloudState.record;
+      // Re-read local data AFTER the network round-trip: the user may have added items meanwhile.
+      const localItems = forceTreatLocalAsForeign ? 0 : getLocalItemsCount();
+      const editedWhileLoading =
+        !forceTreatLocalAsForeign && itemsAtStartRef.current !== null && localItems !== itemsAtStartRef.current;
+      const decision = decideStartupSync({
+        hasCloudRecord: Boolean(record && record.snapshot),
+        cloudRevision: record?.revision ?? 0,
+        localItems,
+        boundAccountId: safeStorageGet(STORAGE_KEY_ACCOUNT_ID),
+        currentAccountId: authUser.id,
+        storedRevision: cloudRevisionRef.current,
+        localDirty:
+          safeStorageGet(STORAGE_KEY_LOCAL_DIRTY) === '1' ||
+          editedWhileLoading ||
+          (!forceTreatLocalAsForeign && changedDuringLoadRef.current),
+        snapshotsEqual:
+          Boolean(record && record.snapshot) &&
+          stableStringify(getCurrentSnapshot()) === stableStringify(record!.snapshot),
+      });
+
+      switch (decision) {
+        case 'import_cloud': {
+          if (localItems > 0) {
+            // Replacing non-empty local data: keep an on-device copy first.
+            safeStorageSet(
+              STORAGE_KEY_AUTO_BACKUP,
+              JSON.stringify({ savedAt: new Date().toISOString(), reason: 'before_cloud_import', snapshot: getCurrentSnapshot() })
+            );
+          }
+          if (importSnapshot(record!.snapshot)) {
+            commitRevision(record!.revision, authUser.id);
+            setStatus('idle');
+          } else {
+            // Never let an un-importable cloud copy be silently overwritten: ask the user.
+            // The revision is NOT persisted, so a later launch cannot mistake local data for "newer".
+            openConflict({ currentRevision: record!.revision, serverRecord: record! });
+          }
+          return;
+        }
+        case 'in_sync': {
+          commitRevision(record!.revision, authUser.id);
+          lastSyncedJsonRef.current = stableStringify(getCurrentSnapshot());
+          setDirty(false);
+          setStatus('idle');
+          return;
+        }
+        case 'push_local': {
+          commitRevision(record!.revision, authUser.id);
+          setStatus('idle');
+          void executeSave();
+          return;
+        }
+        case 'conflict': {
+          // Do NOT persist the cloud revision while the conflict is unresolved: if the user closes
+          // the app, the next launch must still see a conflict instead of "push local".
+          openConflict({ currentRevision: record!.revision, serverRecord: record! });
+          return;
+        }
+        case 'offer_migration': {
+          commitRevision(0);
+          setStatus('unmigrated');
+          setIsMigrationModalOpen(true);
+          return;
+        }
+        case 'both_empty':
+        default: {
+          commitRevision(0, authUser.id);
+          lastSyncedJsonRef.current = null;
+          setStatus('idle');
+          return;
+        }
+      }
+    },
+    [commitRevision, executeSave, getCurrentSnapshot, getLocalItemsCount, importSnapshot, openConflict, setDirty, setStatus]
+  );
+
+  // Initial authentication & cloud reconciliation
+  useEffect(() => {
+    let mounted = true;
+    const isMounted = () => mounted;
 
     async function initAuthAndSync() {
+      itemsAtStartRef.current = getLocalItemsCount();
       try {
         let authUser: TelegramUser | null = null;
 
-        // 1. Try real Telegram initData first
         const rawInitData = window.Telegram?.WebApp?.initData;
         if (rawInitData && rawInitData.trim()) {
           const authRes = await apiAuthenticateTelegram(rawInitData);
-          if (authRes.success && authRes.user) {
-            authUser = authRes.user;
-          }
+          if (authRes.success && authRes.user) authUser = authRes.user;
         }
 
-        // 2. If not running in Telegram WebApp or no initData, check existing session or demo
         if (!authUser) {
           const me = await apiFetchCurrentUser();
           if (me) {
             authUser = me;
           } else {
-            // Attempt demo auth for browser preview
             const demoRes = await apiAuthenticateDemo();
-            if (demoRes.success && demoRes.user) {
-              authUser = demoRes.user;
-            }
+            if (demoRes.success && demoRes.user) authUser = demoRes.user;
           }
         }
 
-        if (!isMounted) return;
+        if (!mounted) return;
 
         if (!authUser) {
-          setSyncStatus('auth_required');
-          isInitialLoadDoneRef.current = true;
+          setStatus('auth_required');
           return;
         }
 
         setUser(authUser);
 
-        // 3. Check account isolation with previous local binding
-        const boundAccountId = localStorage.getItem(STORAGE_KEY_ACCOUNT_ID);
-        const localItems = getLocalItemsCount();
-
-        if (boundAccountId && boundAccountId !== authUser.id && localItems > 0) {
-          // Different account logged in with existing local data!
+        // Account isolation: local data belongs to another Telegram account.
+        const boundAccountId = safeStorageGet(STORAGE_KEY_ACCOUNT_ID);
+        // A dev/preview restart issues a fresh demo id for the same browser: that is not another person.
+        const isSameDemoBrowser = Boolean(authUser.isDemo && boundAccountId?.startsWith('demo-'));
+        if (isSameDemoBrowser && boundAccountId !== authUser.id) {
+          safeStorageSet(STORAGE_KEY_ACCOUNT_ID, authUser.id);
+        } else if (boundAccountId && boundAccountId !== authUser.id && getLocalItemsCount() > 0) {
+          // Pause ALL syncing until the user confirms, so the previous account's data can never
+          // be pushed into this account.
+          setStatus('account_switch');
           setSwitchedPreviousUser(boundAccountId);
           setIsAccountSwitchModalOpen(true);
-          isInitialLoadDoneRef.current = true;
           return;
         }
 
-        // 4. Fetch cloud state
-        const cloudState = await apiFetchCloudState();
-        if (!isMounted) return;
-
-        if (cloudState.isLiveDatabase !== undefined) {
-          setIsLiveDatabase(cloudState.isLiveDatabase);
-        }
-
-        if (cloudState.success) {
-          const record = cloudState.record;
-
-          if (record && record.snapshot) {
-            // Cloud has data
-            if (localItems === 0) {
-              // Local is empty -> automatically load from cloud
-              importDataFromJson(JSON.stringify(record.snapshot));
-              setCloudRevision(record.revision);
-              localStorage.setItem(STORAGE_KEY_CLOUD_REVISION, String(record.revision));
-              localStorage.setItem(STORAGE_KEY_ACCOUNT_ID, authUser.id);
-              setSyncStatus('idle');
-            } else {
-              // Both cloud and local have data
-              const localSnapshotStr = JSON.stringify(getCurrentSnapshot());
-              const cloudSnapshotStr = JSON.stringify(record.snapshot);
-
-              if (localSnapshotStr === cloudSnapshotStr) {
-                // Exactly identical
-                setCloudRevision(record.revision);
-                localStorage.setItem(STORAGE_KEY_CLOUD_REVISION, String(record.revision));
-                localStorage.setItem(STORAGE_KEY_ACCOUNT_ID, authUser.id);
-                setSyncStatus('idle');
-              } else {
-                // Differing states -> ask user to choose (do not silently overwrite!)
-                setCloudRevision(record.revision);
-                setConflictData({
-                  currentRevision: record.revision,
-                  serverRecord: record,
-                });
-                setIsConflictModalOpen(true);
-                setSyncStatus('conflict');
-              }
-            }
-          } else {
-            // Cloud is empty (brand new cloud account)
-            if (localItems > 0) {
-              // Offer migration to cloud
-              setCloudRevision(0);
-              setSyncStatus('unmigrated');
-              setIsMigrationModalOpen(true);
-            } else {
-              // Both empty
-              setCloudRevision(0);
-              localStorage.setItem(STORAGE_KEY_CLOUD_REVISION, '0');
-              localStorage.setItem(STORAGE_KEY_ACCOUNT_ID, authUser.id);
-              setSyncStatus('idle');
-            }
-          }
-        } else {
-          setSyncStatus('offline');
-        }
-
-        isInitialLoadDoneRef.current = true;
+        await reconcileWithCloud(authUser, isMounted);
       } catch (e) {
         console.warn('Sync initialization warning:', e);
-        if (isMounted) {
-          setSyncStatus('offline');
-          isInitialLoadDoneRef.current = true;
-        }
+        if (mounted) setStatus('offline');
+      } finally {
+        if (mounted) isInitialLoadDoneRef.current = true;
       }
     }
 
     initAuthAndSync();
 
     return () => {
-      isMounted = false;
+      mounted = false;
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Trigger auto-sync when tasks, habits, goals, expenses, activities, or settings change
-  useEffect(() => {
-    queueAutoSync();
-  }, [tasks, habits, goals, expenses, activities, settings, queueAutoSync]);
-
-  // Online listener to resume sync when connection restores
+  // Resume when connection is restored
   useEffect(() => {
     const handleOnline = () => {
-      if (stateRef.current.user && stateRef.current.syncStatus === 'offline') {
+      if (userRef.current && syncStatusRef.current === 'offline') {
         retryCountRef.current = 0;
-        executeSave();
+        void executeSave();
       }
     };
-
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
   }, [executeSave]);
 
-  // Conflict Resolution: Accept Cloud Version
-  const resolveConflictWithCloud = async () => {
-    if (!conflictData || !conflictData.serverRecord) return;
-    try {
-      // 1. Export local backup automatically first to protect user data
-      exportAllDataAsJson();
+  // Flush the debounced save when the Mini App is hidden/closed, so the last edit is not lost.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flushPendingSave();
+    };
+    const onPageHide = () => flushPendingSave();
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [flushPendingSave]);
 
-      // 2. Load cloud snapshot
-      importDataFromJson(JSON.stringify(conflictData.serverRecord.snapshot));
+  // Conflict resolution: accept cloud version
+  const resolveConflictWithCloud = async () => {
+    const record: UserSnapshotRecord | null | undefined = conflictData?.serverRecord;
+    const currentUser = userRef.current;
+    if (!record) return;
+    try {
+      // 1. Back up local data first (file download where supported + on-device copy)
+      exportRef.current();
+
+      // 2. Load cloud snapshot — only proceed if it was actually accepted
+      if (!importSnapshot(record.snapshot)) {
+        alert(
+          'Bulutdagi ma’lumotlarni yuklab bo‘lmadi (tekshiruvdan o‘tmadi). Lokal ma’lumotlaringiz o‘zgarmadi. ' +
+            '“Ushbu qurilmadagi versiyani saqlash” orqali bulutni yangilashingiz mumkin.'
+        );
+        return;
+      }
 
       // 3. Update revision
-      const rev = conflictData.serverRecord.revision;
-      setCloudRevision(rev);
-      localStorage.setItem(STORAGE_KEY_CLOUD_REVISION, String(rev));
-      if (user) localStorage.setItem(STORAGE_KEY_ACCOUNT_ID, user.id);
-
+      commitRevision(record.revision, currentUser?.id);
+      pendingRetryRef.current = null;
       setIsConflictModalOpen(false);
       setConflictData(null);
-      setSyncStatus('idle');
+      setStatus('idle');
     } catch (err: any) {
       alert(`Xatolik: ${err?.message}`);
     }
   };
 
-  // Conflict Resolution: Overwrite Cloud with Local Version
+  // Conflict resolution: overwrite cloud with local version
   const resolveConflictWithLocal = async () => {
-    if (!conflictData || !user) return;
+    const currentUser = userRef.current;
+    if (!conflictData || !currentUser) return;
+    const snapshot = getCurrentSnapshot();
     try {
-      setSyncStatus('saving');
-      const operationId = `op-resolve-${Date.now()}`;
+      setStatus('saving');
       const res = await apiSaveCloudSnapshot({
         expectedRevision: conflictData.currentRevision,
-        operationId,
-        snapshot: getCurrentSnapshot(),
+        operationId: createOperationId('op-resolve'),
+        snapshot,
       });
 
       if (res.status === 'saved' || res.status === 'idempotent_replay') {
-        const newRev = res.record.revision;
-        setCloudRevision(newRev);
-        localStorage.setItem(STORAGE_KEY_CLOUD_REVISION, String(newRev));
-        localStorage.setItem(STORAGE_KEY_ACCOUNT_ID, user.id);
+        commitRevision(res.record.revision, currentUser.id);
+        lastSyncedJsonRef.current = stableStringify(snapshot);
+        setDirty(stableStringify(getCurrentSnapshot()) !== lastSyncedJsonRef.current);
+        pendingRetryRef.current = null;
         setIsConflictModalOpen(false);
         setConflictData(null);
-        setSyncStatus('idle');
+        setStatus('idle');
       } else if (res.status === 'conflict') {
-        setConflictData({
-          currentRevision: res.currentRevision,
-          serverRecord: res.serverRecord,
-        });
+        // Cloud moved again meanwhile: stay in conflict with the fresh server copy.
+        openConflict({ currentRevision: res.currentRevision, serverRecord: res.serverRecord });
       } else {
-        alert('Serverga saqlashda xatolik yuz berdi.');
+        setStatus('conflict');
+        alert('Serverga saqlashda xatolik yuz berdi. Keyinroq qayta urinib ko‘ring.');
       }
     } catch (err: any) {
+      setStatus('conflict');
       alert(`Xatolik: ${err?.message}`);
     }
   };
 
-  // Confirm Migration of Local Data to Cloud
+  // Confirm migration of local data to cloud
   const confirmMigrationToCloud = async () => {
-    if (!user) return;
+    const currentUser = userRef.current;
+    if (!currentUser) return;
+    const snapshot = getCurrentSnapshot();
     try {
-      setSyncStatus('saving');
-      const operationId = `op-migrate-${Date.now()}`;
+      setStatus('saving');
       const res = await apiSaveCloudSnapshot({
         expectedRevision: 0,
-        operationId,
-        snapshot: getCurrentSnapshot(),
+        operationId: createOperationId('op-migrate'),
+        snapshot,
       });
 
       if (res.status === 'saved' || res.status === 'idempotent_replay') {
-        const newRev = res.record.revision;
-        setCloudRevision(newRev);
-        localStorage.setItem(STORAGE_KEY_CLOUD_REVISION, String(newRev));
-        localStorage.setItem(STORAGE_KEY_ACCOUNT_ID, user.id);
+        commitRevision(res.record.revision, currentUser.id);
+        lastSyncedJsonRef.current = stableStringify(snapshot);
+        setDirty(stableStringify(getCurrentSnapshot()) !== lastSyncedJsonRef.current);
         setIsMigrationModalOpen(false);
-        setSyncStatus('idle');
+        setStatus('idle');
+      } else if (res.status === 'conflict') {
+        // Another device created the cloud copy first
+        setIsMigrationModalOpen(false);
+        openConflict({ currentRevision: res.currentRevision, serverRecord: res.serverRecord });
       } else {
         alert('Bulutga ko‘chirishda xatolik yuz berdi.');
-        setSyncStatus('unmigrated');
+        setStatus('unmigrated');
       }
     } catch (err: any) {
       alert(`Ko‘chirishda xatolik: ${err?.message}`);
-      setSyncStatus('unmigrated');
+      setStatus('unmigrated');
     }
   };
 
+  // Manual "sync now": also re-opens a dismissed conflict / migration dialog
+  const triggerSyncNow = async () => {
+    const status = syncStatusRef.current;
+    if (status === 'conflict') {
+      if (conflictData) setIsConflictModalOpen(true);
+      return;
+    }
+    if (status === 'unmigrated') {
+      setIsMigrationModalOpen(true);
+      return;
+    }
+    if (status === 'account_switch') {
+      setIsAccountSwitchModalOpen(true);
+      return;
+    }
+    retryCountRef.current = 0;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    await executeSave();
+  };
+
+  // Autosave stays paused while a conflict is unresolved; the status badge re-opens the dialog.
   const closeConflictModal = () => setIsConflictModalOpen(false);
   const closeMigrationModal = () => setIsMigrationModalOpen(false);
-  const dismissAccountSwitchNotice = () => setIsAccountSwitchModalOpen(false);
+
+  /**
+   * The user confirmed continuing with the new account: keep an on-device copy of the previous
+   * account's data, then load the new account's data (or start empty) — never mix the two.
+   */
+  const dismissAccountSwitchNotice = async () => {
+    const currentUser = userRef.current;
+    setIsAccountSwitchModalOpen(false);
+    if (!currentUser || syncStatusRef.current !== 'account_switch') return;
+
+    const previousId = switchedPreviousUser || safeStorageGet(STORAGE_KEY_ACCOUNT_ID) || 'unknown';
+    const backupOk = safeStorageSet(
+      backupKeyForAccount(previousId),
+      JSON.stringify({ savedAt: new Date().toISOString(), accountId: previousId, snapshot: getCurrentSnapshot() })
+    );
+    if (!backupOk) {
+      // Could not keep a copy (storage full/unavailable): never wipe data without a backup.
+      alert(
+        'Qurilma xotirasi to‘la — avvalgi ma’lumotlarni zaxiralab bo‘lmadi. Iltimos, avval ularni JSON fayl sifatida ' +
+          'yuklab oling, keyin qayta urinib ko‘ring.'
+      );
+      setIsAccountSwitchModalOpen(true);
+      return;
+    }
+
+    const d = dataRef.current;
+    const emptySnapshot = {
+      tasks: [],
+      habits: [],
+      goals: [],
+      expenses: [],
+      activities: [],
+      settings: {
+        ...d.settings,
+        name: currentUser.firstName || 'Foydalanuvchi',
+        username: currentUser.username || '',
+      },
+    };
+
+    if (!importSnapshot(emptySnapshot)) {
+      // Could not clear safely → stay in local-only mode rather than risk mixing accounts.
+      setUser(null);
+      setStatus('auth_required');
+      return;
+    }
+
+    // The previous account's chat (task titles etc.) must not stay visible either.
+    clearChatRef.current();
+
+    safeStorageRemove(STORAGE_KEY_CLOUD_REVISION);
+    cloudRevisionRef.current = null;
+    setCloudRevisionState(null);
+    safeStorageSet(STORAGE_KEY_ACCOUNT_ID, currentUser.id);
+    setDirty(false);
+    setStatus('idle');
+
+    try {
+      await reconcileWithCloud(currentUser, () => true, true);
+    } catch (e) {
+      console.warn('Account switch reconcile warning:', e);
+      setStatus('offline');
+    }
+  };
 
   return (
     <SyncContext.Provider
@@ -454,7 +677,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isConflictModalOpen,
         isAccountSwitchModalOpen,
         switchedPreviousUser,
-        triggerSyncNow: executeSave,
+        triggerSyncNow,
         resolveConflictWithCloud,
         resolveConflictWithLocal,
         confirmMigrationToCloud,

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useReducer } from 'react';
+import React, { createContext, useContext, useEffect, useState, useReducer, useRef } from 'react';
 import {
   Task,
   Habit,
@@ -23,13 +23,14 @@ import {
   formatSom,
   formatMoney,
   parseUzbekIntent,
+  resolveAsExpense,
   buildHabitCreatePayload,
   buildExpenseCreatePayload,
   buildTaskCreatePayload,
   buildActivityCreatePayload,
   processEntityCreationFromParsed,
 } from '../utils/uzbekNlp';
-import { triggerHaptic, setHapticEnabled } from '../utils/telegram';
+import { triggerHaptic, setHapticEnabled, getTelegramUserData } from '../utils/telegram';
 import {
   calculatePostponedTask,
   calculateHabitIntakeDecision,
@@ -37,6 +38,7 @@ import {
   getDateStringInTimezone,
   getDayOfWeekInTimezone,
   getIanaTimezone,
+  getLastDayOfMonthYMD,
   applyHabitCompletionStatus,
   validateActivity,
   parseAndValidateBackup,
@@ -49,6 +51,13 @@ import {
   normalizeHabitForDate,
   normalizeGoalInternalHabitsForDate,
 } from './domainReducer';
+
+export interface ImportDataOptions {
+  /** Explicit "today" (YYYY-MM-DD) for future-date validation. Defaults to a fresh, timezone-aware value. */
+  todayStr?: string;
+  /** Timezone to evaluate "today" in. Defaults to the snapshot's own settings.timezone, then current settings. */
+  timezone?: string;
+}
 
 interface AppContextType {
   todayStr: string;
@@ -100,15 +109,17 @@ interface AppContextType {
   updateExpense: (id: string, updates: Partial<Expense>) => void;
   deleteExpense: (id: string) => void;
   exportAllDataAsJson: () => void;
-  importDataFromJson: (jsonStr: string) => { success: boolean; message: string };
+  importDataFromJson: (jsonStr: string, options?: ImportDataOptions) => { success: boolean; message: string };
   sendBotMessage: (text: string) => Promise<void>;
   handleBotAction: (messageId: string, action: BotInlineAction) => void;
-  triggerSimulatedReminder: (customTitle?: string) => void;
+  triggerSimulatedReminder: (customTitle?: string, taskId?: string) => void;
   dismissNotification: () => void;
   runMorningKickoff: () => void;
   runEveningReflection: () => void;
   generateWeeklyReview: () => Promise<string>;
   resetToDemoData: () => void;
+  /** Resets the bot chat to the welcome message (used when another account takes over the device). */
+  clearChatHistory: () => void;
   clearAllData: () => void;
   updateSettings: (newSettings: Partial<UserSettings>) => void;
 }
@@ -122,6 +133,19 @@ const STORAGE_KEY_EXPENSES = 'kunlik_yordamchi_expenses_clean_v1';
 const STORAGE_KEY_ACTIVITIES = 'kunlik_yordamchi_activities_clean_v1';
 const STORAGE_KEY_MSGS = 'kunlik_yordamchi_messages_clean_v1';
 const STORAGE_KEY_SETTINGS = 'kunlik_yordamchi_settings_clean_v1';
+export const STORAGE_KEY_AUTO_BACKUP = 'kunlik_auto_backup_before_cloud';
+const MAX_STORED_MESSAGES = 200;
+
+/** localStorage write that never throws (quota exceeded / private mode / disabled storage). */
+function safeSetItem(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    console.warn(`[Storage] "${key}" saqlanmadi:`, err);
+    return false;
+  }
+}
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const defaultTasks: Task[] = [];
@@ -129,11 +153,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const defaultGoals: Goal[] = [];
   const defaultExpenses: Expense[] = [];
 
+  const telegramUser = getTelegramUserData() as { first_name?: string; username?: string } | null;
+  const telegramFirstName =
+    typeof telegramUser?.first_name === 'string' && telegramUser.first_name.trim()
+      ? telegramUser.first_name.trim()
+      : '';
+  const telegramUsername = typeof telegramUser?.username === 'string' ? telegramUser.username : '';
+
   const defaultMessages: ChatMessage[] = [
     {
       id: 'msg-init-clean',
       sender: 'bot',
-      text: `👋 **Assalomu alaykum, Abdulaziz!**\n\nMen sizning shaxsiy **Kunlik Yordamchingizman**.\nBarcha namunaviy ma'lumotlar tozalandi va tizim haqiqiy foydalanishga to'liq shay holatga keltirildi.\n\nSiz menga to'g'ridan-to'g'ri o'zbek tilida yozishingiz mumkin:\n• \`harajat: 45000 tushlik\`\n• \`vazifa: ertaga soat 15:30 hisobot yuborish\`\n• \`odat: har kuni 5g kreatin\`\n• \`maqsad: 300 bet kitob o'qish\`\n\nYoki pastdagi "Mini App'ni ochish" tugmasini bosing! 🚀`,
+      text: `👋 **Assalomu alaykum${telegramFirstName ? `, ${telegramFirstName}` : ''}!**\n\nMen sizning shaxsiy **Kunlik Yordamchingizman**.\nBarcha namunaviy ma'lumotlar tozalandi va tizim haqiqiy foydalanishga to'liq shay holatga keltirildi.\n\nSiz menga to'g'ridan-to'g'ri o'zbek tilida yozishingiz mumkin:\n• \`harajat: 45000 tushlik\`\n• \`vazifa: ertaga soat 15:30 hisobot yuborish\`\n• \`odat: har kuni 5g kreatin\`\n• \`maqsad: 300 bet kitob o'qish\`\n\nYoki pastdagi "Mini App'ni ochish" tugmasini bosing! 🚀`,
       timestamp: '09:00',
       actions: [
         {
@@ -147,8 +178,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ];
 
   const defaultSettings: UserSettings = {
-    name: 'Abdulaziz',
-    username: 'abdulaziz_dev',
+    name: telegramFirstName || 'Foydalanuvchi',
+    username: telegramUsername,
     timezone: 'Asia/Tashkent (UTC+5)',
     morningTime: '08:00',
     eveningTime: '21:00',
@@ -265,33 +296,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeNotification, setActiveNotification] = useState<{ title: string; body: string; taskId?: string } | null>(null);
   const [isAiProcessing, setIsAiProcessing] = useState(false);
 
+  const latestStateRef = useRef({
+    tasks,
+    habits,
+    goals,
+    expenses,
+    activities,
+    settings,
+    activeTodayStr,
+  });
+  latestStateRef.current = { tasks, habits, goals, expenses, activities, settings, activeTodayStr };
+
+  // Pending "remind me in 15 minutes" timers; cleared on unmount
+  const reminderTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(() => {
+    return () => {
+      reminderTimersRef.current.forEach(clearTimeout);
+      reminderTimersRef.current = [];
+    };
+  }, []);
+
   // Sync state to localStorage
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_TASKS, JSON.stringify(tasks));
+    safeSetItem(STORAGE_KEY_TASKS, JSON.stringify(tasks));
   }, [tasks]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_HABITS, JSON.stringify(habits));
+    safeSetItem(STORAGE_KEY_HABITS, JSON.stringify(habits));
   }, [habits]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_GOALS, JSON.stringify(goals));
+    safeSetItem(STORAGE_KEY_GOALS, JSON.stringify(goals));
   }, [goals]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_EXPENSES, JSON.stringify(expenses));
+    safeSetItem(STORAGE_KEY_EXPENSES, JSON.stringify(expenses));
   }, [expenses]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_ACTIVITIES, JSON.stringify(activities));
+    safeSetItem(STORAGE_KEY_ACTIVITIES, JSON.stringify(activities));
   }, [activities]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_MSGS, JSON.stringify(messages));
+    // Chat history is capped so it can never exhaust the storage quota
+    safeSetItem(STORAGE_KEY_MSGS, JSON.stringify(messages.slice(-MAX_STORED_MESSAGES)));
   }, [messages]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
+    safeSetItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
     setHapticEnabled(settings.reminderSound);
   }, [settings]);
 
@@ -629,8 +681,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const a = document.createElement('a');
     a.href = url;
     a.download = `kunlik-yordamchi-backup-${formatDateYMD(new Date())}.json`;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    // Revoking synchronously can cancel the download in some WebViews; give it time to start.
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+      a.remove();
+    }, 30_000);
+    // Telegram mobile WebViews often ignore <a download>; keep a local copy as a safety net.
+    safeSetItem(STORAGE_KEY_AUTO_BACKUP, jsonStr);
   };
 
   // Activity methods
@@ -756,15 +816,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     triggerHaptic('warning');
   };
 
-  const importDataFromJson = (jsonStr: string): { success: boolean; message: string } => {
+  const importDataFromJson = (
+    jsonStr: string,
+    options: ImportDataOptions = {}
+  ): { success: boolean; message: string } => {
+    // Always read the latest state through a ref: callers (e.g. sync effects) may hold a stale
+    // copy of this function from an earlier render.
+    const latest = latestStateRef.current;
+
+    let snapshotTimezone: string | undefined;
+    try {
+      const raw = JSON.parse(jsonStr);
+      if (raw && typeof raw.settings?.timezone === 'string') snapshotTimezone = raw.settings.timezone;
+    } catch {
+      // parseAndValidateBackup reports malformed JSON below
+    }
+
+    const resolveToday = (): string => {
+      if (options.todayStr) return options.todayStr;
+      const now = new Date();
+      const candidates = [
+        getDateStringInTimezone(now, getIanaTimezone(options.timezone ?? snapshotTimezone ?? latest.settings.timezone)),
+        getDateStringInTimezone(now, getIanaTimezone(latest.settings.timezone)),
+        latest.activeTodayStr,
+      ];
+      // The latest calendar day among the user's zones: data created "today" in any of them is not "future".
+      return candidates.sort()[candidates.length - 1];
+    };
+
     const context: BackupValidationContext = {
-      todayStr: activeTodayStr,
-      currentTasks: tasks,
-      currentHabits: domainState.habits,
-      currentGoals: domainState.goals,
-      currentExpenses: expenses,
-      currentActivities: domainState.activities,
-      currentSettings: settings,
+      todayStr: resolveToday(),
+      currentTasks: latest.tasks,
+      currentHabits: latest.habits,
+      currentGoals: latest.goals,
+      currentExpenses: latest.expenses,
+      currentActivities: latest.activities,
+      currentSettings: latest.settings,
     };
 
     const valResult = parseAndValidateBackup(jsonStr, context);
@@ -918,7 +1005,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               id: 'clarify-harajat',
               label: '💰 Xarajat',
               action: 'clarify_type',
-              payload: { ...parsed, category: 'harajat' },
+              payload: resolveAsExpense(parsed, trimmed),
               variant: 'primary',
             },
             {
@@ -1007,7 +1094,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       // TASKS & MEETINGS
       else if (parsed.category === 'vazifa' || parsed.category === 'uchrashuv') {
-        const dateLabel = formatUzbekDateLabel(parsed.date || activeTodayStr, parsed.time);
+        const dateLabel = formatUzbekDateLabel(parsed.date || activeTodayStr, parsed.time, activeTodayStr);
         responseText = `✅ **${parsed.category === 'uchrashuv' ? 'Uchrashuv' : 'Vazifa'} aniqlandi:**\n\n📌 **Nomi:** ${parsed.title}\n📅 **Sana:** ${dateLabel}\n⏰ **Vaqt:** ${parsed.time || 'Belgilanmagan (kun davomida)'}\n🌍 **Vaqt zonasi:** ${settings.timezone}`;
 
         actions.push(
@@ -1088,7 +1175,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const durText = parsed.durationMinutes ? `\n⏱ **Davomiyligi:** ${parsed.durationMinutes} daqiqa` : '';
         const qtyText = parsed.quantity && parsed.unit ? `\n🔢 **Miqdor:** ${parsed.quantity} ${parsed.unit}` : '';
         const catLabel = parsed.activityCategory ? `\n🏷 **Toifa:** ${parsed.activityCategory}` : '';
-        responseText = `🏃 **Bajarilgan faoliyat aniqlandi:**\n\n📌 **Nomi:** ${parsed.title}\n📅 **Sana:** ${formatUzbekDateLabel(parsed.date || activeTodayStr, parsed.time)}${durText}${qtyText}${catLabel}`;
+        responseText = `🏃 **Bajarilgan faoliyat aniqlandi:**\n\n📌 **Nomi:** ${parsed.title}\n📅 **Sana:** ${formatUzbekDateLabel(parsed.date || activeTodayStr, parsed.time, activeTodayStr)}${durText}${qtyText}${catLabel}`;
 
         const opId = generateEntityId('op-act');
         actions.push(
@@ -1228,7 +1315,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const todayExpenses = expenses.filter(e => e.date === today);
       const todayExpenseSum = todayExpenses.reduce((s, e) => s + e.amount, 0);
 
-      let text = `📅 **Bugungi Rejalar (${formatUzbekDateLabel(today)}):**\n\n`;
+      let text = `📅 **Bugungi Rejalar (${formatUzbekDateLabel(today, undefined, today)}):**\n\n`;
 
       if (todaysTasks.length > 0) {
         text += `📌 **Vazifalar (${todaysTasks.length} ta):**\n`;
@@ -1316,6 +1403,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const handleBotAction = (messageId: string, action: BotInlineAction) => {
     const timeStr = getTimeString();
+
+    const clearMessageActions = () =>
+      setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, actions: undefined } : m)));
+
+    // REMINDER: "✅ Bajarildi deb belgilash"
+    if (action.action === 'confirm_create' && action.payload?.action === 'complete_reminder') {
+      const reminderTaskId: string | undefined = action.payload.taskId;
+      const reminderTitle: string | undefined = action.payload.title;
+      const target =
+        (reminderTaskId && tasks.find(t => t.id === reminderTaskId)) ||
+        (reminderTitle
+          ? tasks.find(t => t.status === 'pending' && t.title.trim().toLowerCase() === reminderTitle.trim().toLowerCase())
+          : undefined);
+
+      if (target && target.status !== 'completed') {
+        const completedAt = new Date().toISOString();
+        setTasks(prev =>
+          prev.map(t => (t.id === target.id && t.status !== 'completed' ? { ...t, status: 'completed', completedAt } : t))
+        );
+        triggerHaptic('success');
+      }
+
+      setMessages(prev => [
+        ...prev,
+        {
+          id: generateEntityId('rem-ok'),
+          sender: 'bot',
+          text: target
+            ? `✅ **"${target.title}"** bajarildi deb belgilandi.`
+            : '✅ Eslatma yopildi.',
+          timestamp: timeStr,
+        },
+      ]);
+      clearMessageActions();
+      setActiveNotification(null);
+      return;
+    }
+
+    // REMINDER: "⏳ 15 daqiqaga kechiktirish"
+    if (action.action === 'postpone_15') {
+      const reminderTitle: string | undefined = action.payload?.title;
+      const reminderTaskId: string | undefined = action.payload?.taskId;
+      const timer = setTimeout(() => {
+        reminderTimersRef.current = reminderTimersRef.current.filter(t => t !== timer);
+        triggerSimulatedReminder(reminderTitle, reminderTaskId);
+      }, 15 * 60 * 1000);
+      reminderTimersRef.current.push(timer);
+
+      setMessages(prev => [
+        ...prev,
+        {
+          id: generateEntityId('rem-later'),
+          sender: 'bot',
+          text: '⏳ Yaxshi, 15 daqiqadan keyin yana eslataman.',
+          timestamp: timeStr,
+        },
+      ]);
+      clearMessageActions();
+      setActiveNotification(null);
+      triggerHaptic('light');
+      return;
+    }
 
     const executeQabulDecision = (
       pItem: ParsedItem & { markDoneToday?: boolean; targetHabitId?: string },
@@ -1526,7 +1675,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           {
             id: generateEntityId('conf'),
             sender: 'bot',
-            text: `🎉 Saqlandi! **"${createdTask.title}"** Mini App vazifalar ro'yxatiga qo'shildi.\n📅 Sana: ${formatUzbekDateLabel(createdTask.date, createdTask.time)}`,
+            text: `🎉 Saqlandi! **"${createdTask.title}"** Mini App vazifalar ro'yxatiga qo'shildi.\n📅 Sana: ${formatUzbekDateLabel(createdTask.date, createdTask.time, activeTodayStr)}`,
             timestamp: timeStr,
             actions: [
               {
@@ -1584,7 +1733,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const createdGoal = addGoal({
           title: payload.title,
           category: 'maqsad',
-          deadline: payload.date || `${activeTodayStr.slice(0, 7)}-30`,
+          deadline: payload.date || getLastDayOfMonthYMD(activeTodayStr),
           targetValue: payload.quantity || 100,
           currentValue: 0,
           unit: payload.unit || 'birlik',
@@ -1633,7 +1782,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           {
             id: generateEntityId('conf'),
             sender: 'bot',
-            text: `🏃 Bajarilgan faoliyat saqlandi: **"${createdAct.title}"** (${formatUzbekDateLabel(createdAct.localDate)}${durPart}${qtyPart})`,
+            text: `🏃 Bajarilgan faoliyat saqlandi: **"${createdAct.title}"** (${formatUzbekDateLabel(createdAct.localDate, undefined, activeTodayStr)}${durPart}${qtyPart})`,
             timestamp: timeStr,
             actions: [
               {
@@ -1693,7 +1842,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           {
             id: generateEntityId('res'),
             sender: 'bot',
-            text: `✅ ${createdTask.category === 'uchrashuv' ? 'Uchrashuv' : 'Vazifa'} sifatida saqlandi: "${createdTask.title}" (${formatUzbekDateLabel(createdTask.date, createdTask.time)})`,
+            text: `✅ ${createdTask.category === 'uchrashuv' ? 'Uchrashuv' : 'Vazifa'} sifatida saqlandi: "${createdTask.title}" (${formatUzbekDateLabel(createdTask.date, createdTask.time, activeTodayStr)})`,
             timestamp: timeStr,
             actions: [{ id: 'opn', label: '📱 Mini App\'ni ochish', action: 'open_miniapp', variant: 'primary' }],
           },
@@ -1725,7 +1874,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           {
             id: generateEntityId('res'),
             sender: 'bot',
-            text: `🏃 Bajarilgan faoliyat saqlandi: "${createdAct.title}" (${formatUzbekDateLabel(createdAct.localDate)}${durPart}${qtyPart})`,
+            text: `🏃 Bajarilgan faoliyat saqlandi: "${createdAct.title}" (${formatUzbekDateLabel(createdAct.localDate, undefined, activeTodayStr)}${durPart}${qtyPart})`,
             timestamp: timeStr,
             actions: [{ id: 'opn', label: '📅 Kalendarda ko\'rish', action: 'open_miniapp', payload: { tab: 'kalendar' }, variant: 'primary' }],
           },
@@ -1755,7 +1904,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveTab('bosh_sahifa');
       }
     } else if (action.action === 'mark_done' && action.payload) {
-      triggerSimulatedReminder(action.payload.title);
+      triggerSimulatedReminder(action.payload.title, action.payload.taskId);
     } else if (action.action === 'edit_time' && action.payload) {
       setMessages(prev => [
         ...prev,
@@ -1769,7 +1918,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const triggerSimulatedReminder = (customTitle?: string) => {
+  const triggerSimulatedReminder = (customTitle?: string, taskId?: string) => {
     const title = customTitle || 'Hisobot yuborish (Boshqaruv uchun)';
     const text = `🔔 **ESLATMA VAQTI KELDI!**\n\n📌 **${title}**\n⏰ Belgilangan vaqti: Hozir\n\nVazifani bajargan bo'lsangiz, tasdiqlang:`;
 
@@ -1784,13 +1933,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: 'rem-done',
           label: '✅ Bajarildi deb belgilash',
           action: 'confirm_create',
-          payload: { action: 'complete_reminder' },
+          payload: { action: 'complete_reminder', taskId, title: customTitle },
           variant: 'primary',
         },
         {
           id: 'rem-delay',
           label: '⏳ 15 daqiqaga kechiktirish',
           action: 'postpone_15',
+          payload: { taskId, title: customTitle },
           variant: 'secondary',
         },
       ],
@@ -1800,6 +1950,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveNotification({
       title: 'Kunlik Yordamchi Eslatmasi',
       body: `${title} - bajarish vaqti bo'ldi!`,
+      taskId,
     });
   };
 
@@ -1901,6 +2052,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `Oxirgi haftada jami **${completedCount} ta** vazifa muvaffaqiyatli yakunlandi. Odatlar va salomatlik qabullari (kreatin, l-arginin, asalli suv) intizom bilan davom etmoqda. Jami qayd etilgan xarajatlar: ${formatSom(totalWeeklyExpense)}. Katta maqsadlaringiz sari intiling!`;
   };
 
+  const clearChatHistory = () => {
+    setMessages(defaultMessages);
+  };
+
   const resetToDemoData = () => {
     setTasks(defaultTasks);
     domainDispatch({ type: 'RESET_DOMAIN', activities: [], habits: defaultHabits, goals: defaultGoals });
@@ -1994,6 +2149,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         runEveningReflection,
         generateWeeklyReview,
         resetToDemoData,
+        clearChatHistory,
         clearAllData,
         updateSettings,
       }}

@@ -9,6 +9,7 @@ import {
   calculateInternalHabitStats,
   validateActivity,
   areUnitsCompatible,
+  migrateLegacyHabitHistory,
 } from '../utils/domainCalculations';
 
 export interface DomainState {
@@ -155,7 +156,8 @@ export type DomainAction =
 /**
  * Normalizes a habit's daily status and streak for a given reference date
  */
-export function normalizeHabitForDate(habit: Habit, dateStr: string): Habit {
+export function normalizeHabitForDate(rawHabit: Habit, dateStr: string): Habit {
+  const habit = migrateLegacyHabitHistory(rawHabit);
   const history = habit.history || {};
   const stats = calculateHabitStreakAndStats(
     history,
@@ -556,11 +558,24 @@ export function domainReducer(state: DomainState, action: DomainAction): DomainS
     }
 
     case 'DELETE_HABIT': {
+      if (!action.permanent) {
+        return {
+          ...state,
+          habits: state.habits.map(h => (h.id === action.id ? { ...h, isArchived: true } : h)),
+        };
+      }
+      // Permanent delete: never leave dangling references (server validation rejects them)
       return {
         ...state,
-        habits: action.permanent
-          ? state.habits.filter(h => h.id !== action.id)
-          : state.habits.map(h => (h.id === action.id ? { ...h, isArchived: true } : h)),
+        habits: state.habits.filter(h => h.id !== action.id),
+        goals: state.goals.map(g =>
+          Array.isArray(g.linkedHabitIds) && g.linkedHabitIds.includes(action.id)
+            ? { ...g, linkedHabitIds: g.linkedHabitIds.filter(hid => hid !== action.id) }
+            : g
+        ),
+        activities: state.activities.map(a =>
+          a.linkedHabitId === action.id ? { ...a, linkedHabitId: null } : a
+        ),
       };
     }
 
@@ -749,11 +764,19 @@ export function domainReducer(state: DomainState, action: DomainAction): DomainS
     }
 
     case 'DELETE_GOAL': {
+      if (!action.permanent) {
+        return {
+          ...state,
+          goals: state.goals.map(g => (g.id === action.id ? { ...g, isArchived: true } : g)),
+        };
+      }
+      // Permanent delete: unlink habits so no habit points to a missing goal
       return {
         ...state,
-        goals: action.permanent
-          ? state.goals.filter(g => g.id !== action.id)
-          : state.goals.map(g => (g.id === action.id ? { ...g, isArchived: true } : g)),
+        goals: state.goals.filter(g => g.id !== action.id),
+        habits: state.habits.map(h =>
+          h.linkedGoalId === action.id ? { ...h, linkedGoalId: undefined } : h
+        ),
       };
     }
 

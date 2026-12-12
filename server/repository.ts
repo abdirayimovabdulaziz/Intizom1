@@ -125,7 +125,7 @@ export class SupabaseUserStateRepository implements IUserStateRepository {
 
   async get(userId: string): Promise<UserSnapshotRecord | null> {
     // Isolate preview demo user from real PostgreSQL tables
-    if (userId === 'demo-preview-user') {
+    if (isDemoUserId(userId)) {
       return this.demoFallbackRepo.get(userId);
     }
 
@@ -156,7 +156,7 @@ export class SupabaseUserStateRepository implements IUserStateRepository {
 
   async save(userId: string, input: SaveSnapshotInput): Promise<SaveSnapshotResult> {
     // Isolate preview demo user from real PostgreSQL tables
-    if (userId === 'demo-preview-user') {
+    if (isDemoUserId(userId)) {
       return this.demoFallbackRepo.save(userId, input);
     }
 
@@ -242,6 +242,11 @@ export class SupabaseUserStateRepository implements IUserStateRepository {
 
     throw new Error(`save_user_snapshot RPC noma'lum status qaytardi: ${rpcData.status}`);
   }
+}
+
+/** Demo ids are `demo-…`; real Telegram ids are numeric, so the prefix can never collide. */
+export function isDemoUserId(userId: string): boolean {
+  return userId.startsWith('demo-');
 }
 
 let repositoryInstance: IUserStateRepository | null = null;

@@ -35,7 +35,10 @@ function MainLayout() {
 
       <main className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
         {displayMode === 'bot' ? (
-          <div className="max-w-xl w-full mx-auto flex-1 min-h-0 flex flex-col p-3 overflow-hidden">
+          <div
+            style={{ paddingBottom: 'calc(var(--tg-safe-bottom, 0px) + 0.75rem)' }}
+            className="max-w-xl w-full mx-auto flex-1 min-h-0 flex flex-col p-3 overflow-hidden"
+          >
             <BotChatSimulator />
           </div>
         ) : (

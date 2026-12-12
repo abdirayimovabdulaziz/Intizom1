@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   Clock,
@@ -28,12 +28,32 @@ export const TabSozlamalar: React.FC = () => {
   const [timezone, setTimezone] = useState(settings.timezone);
   const [morningTime, setMorningTime] = useState(settings.morningTime);
   const [eveningTime, setEveningTime] = useState(settings.eveningTime);
-  const [monthlyExpenseBudget, setMonthlyExpenseBudget] = useState(settings.monthlyExpenseBudget || 3500000);
+  const [monthlyExpenseBudget, setMonthlyExpenseBudget] = useState(settings.monthlyExpenseBudget ?? 3500000);
   const [reminderSound, setReminderSound] = useState(settings.reminderSound);
   const [isSaved, setIsSaved] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Keep the form in step with settings that change elsewhere (file import, cloud load, bot),
+  // otherwise pressing "Saqlash" would write the stale values back.
+  useEffect(() => {
+    setName(settings.name);
+    setUsername(settings.username);
+    setTimezone(settings.timezone);
+    setMorningTime(settings.morningTime);
+    setEveningTime(settings.eveningTime);
+    setMonthlyExpenseBudget(settings.monthlyExpenseBudget ?? 3500000);
+    setReminderSound(settings.reminderSound);
+  }, [
+    settings.name,
+    settings.username,
+    settings.timezone,
+    settings.morningTime,
+    settings.eveningTime,
+    settings.monthlyExpenseBudget,
+    settings.reminderSound,
+  ]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();

@@ -96,6 +96,7 @@ export function formatDateYMD(d: Date): string {
  */
 export function formatUzbekDateLabel(dateStr: string, timeStr?: string | null, referenceDateStr?: string): string {
   if (!dateStr) return '';
+  // Prefer the caller's timezone-aware "today"; the device-local date is only a fallback.
   const today = referenceDateStr || formatDateYMD(new Date());
   const tomorrow = addDaysToYMD(today, 1);
   const indin = addDaysToYMD(today, 2);
@@ -592,6 +593,62 @@ export function validateAndNormalizeParsedItem(
   return parseUzbekTextLocal(fallbackText, { referenceDate: new Date(), timezone: _timezone });
 }
 
+function classifyExpenseCategory(text: string): ExpenseCategory {
+  const lower = text.toLowerCase();
+  if (/(tushlik|nonushta|ovqat|kechki|kofe|choy|osh|kafe|restoran|bozor|supermarket|go'sht|non|shirinlik)/.test(lower)) return 'oziq_ovqat';
+  if (/(taksi|yandex|benzin|metron?|avtobus|yo'l|zapravka|samolyot|poyezd)/.test(lower)) return 'transport';
+  if (/(sport|zal|fitnes|trenirovka)/.test(lower)) return 'sport';
+  if (/(dori|apteka|doktor|vrach|tahlil|analiz|vitamin|davolanish)/.test(lower)) return 'salomatlik';
+  if (/(kitob|kurs|dars|kitoblar|repetitor|talim|universitet)/.test(lower)) return 'talim';
+  return 'shaxsiy';
+}
+
+/** Words that, next to a bare number, can only mean spending. Deliberately excludes "dori", "kitob", "sport". */
+const SPENDING_WORD_REGEX = /(?:^|\s)(?:tushlik|nonushta|ovqat|kofe|choy|osh|kafe|restoran|bozor|supermarket|go'sht|non|shirinlik|taksi|avtobus|metro|benzin|zapravka|apteka)(?:ga|ka|da|dan)?(?=\s|$)/i;
+
+/**
+ * Reads an amount written without a currency: "tushlik 45000", "45 ming taksi", "bozor 120 000".
+ * The number must be the first or last thing in the text and the only number in it, so
+ * "5g kreatin" or "kitob 20 bet 2 soat" are never read as money.
+ */
+export function extractBareAmount(text: string): { amount: number; title: string } | null {
+  const trimmed = text.replace(/\s+/g, ' ').replace(/[\s.,!?]+$/, '').trim();
+  const num = '(\\d{1,3}(?:[ .,]\\d{3})+|\\d+(?:[.,]\\d+)?)( ?ming)?';
+  const atEnd = trimmed.match(new RegExp(`^(\\D*\\S) ${num}$`, 'i'));
+  const atStart = trimmed.match(new RegExp(`^${num} (\\D+)$`, 'i'));
+  const [title, digits, ming] = atEnd
+    ? [atEnd[1], atEnd[2], atEnd[3]]
+    : atStart ? [atStart[3], atStart[1], atStart[2]] : ['', '', ''];
+  if (!title) return null;
+
+  let amount: number;
+  if (ming) {
+    amount = Math.round(parseFloat(digits.replace(',', '.')) * 1000);
+  } else if (/^\d+$/.test(digits) || /^\d{1,3}(?:[ .,]\d{3})+$/.test(digits)) {
+    amount = parseInt(digits.replace(/\D/g, ''), 10);
+  } else {
+    return null;
+  }
+  // Under 100 so'm it is far more likely a quantity; nine or more digits is usually a phone number.
+  if (!Number.isFinite(amount) || amount < 100 || amount >= 100_000_000) return null;
+  return { amount, title: title.charAt(0).toUpperCase() + title.slice(1) };
+}
+
+/** The user picked "Xarajat" for an unclear message: take the amount from what they already typed. */
+export function resolveAsExpense(parsed: ParsedItem, originalText: string): ParsedItem {
+  const expense: ParsedItem = { ...parsed, category: 'harajat' };
+  if (parsed.amount || parsed.clarificationNeeded) return expense;
+  const bare = extractBareAmount(normalizeUzbekText(originalText));
+  if (!bare) return expense;
+  return {
+    ...expense,
+    title: bare.title,
+    amount: bare.amount,
+    currency: 'UZS',
+    expenseCategory: parsed.expenseCategory || classifyExpenseCategory(bare.title),
+  };
+}
+
 /**
  * Local Rule-based NLP Parser for Uzbek commands and natural language input.
  * Strictly adheres to non-fabrication of amounts, dosages, or unmentioned dates.
@@ -819,6 +876,17 @@ export function parseUzbekTextLocal(
     }
   }
 
+  // "tushlik 45000", "taksi 20 ming": a spending word plus one bare amount needs no currency
+  const hasOtherPrefix = /^(?:vazifa|odat|maqsad|faoliyat|mashg'ulot|uchrashuv)(?:\s*:|\s|$)/i.test(normalized);
+  if (amount === null && !hasExpensePrefix && !hasOtherPrefix && !isPastAction && SPENDING_WORD_REGEX.test(workingText)) {
+    const bare = extractBareAmount(workingText);
+    if (bare && bare.amount >= 1000) {
+      amount = bare.amount;
+      currency = 'UZS';
+      workingText = bare.title;
+    }
+  }
+
   // Clean prefixes
   workingText = workingText.replace(/^(?:harajat|xarajat|sarf|rasxod|vazifa|maqsad|odat|faoliyat)(?:\s*:|\s+)/i, ' ');
 
@@ -838,20 +906,7 @@ export function parseUzbekTextLocal(
   // Expense Category classification
   let expenseCategory: ExpenseCategory | null = null;
   if (category === 'harajat' || amount !== null) {
-    const expLower = normalized.toLowerCase();
-    if (/(tushlik|nonushta|ovqat|kechki|kofe|choy|osh|kafe|restoran|bozor|supermarket|go'sht|non|shirinlik)/.test(expLower)) {
-      expenseCategory = 'oziq_ovqat';
-    } else if (/(taksi|yandex|benzin|metron?|avtobus|yo'l|zapravka|samolyot|poyezd)/.test(expLower)) {
-      expenseCategory = 'transport';
-    } else if (/(sport|zal|fitnes|trenirovka)/.test(expLower)) {
-      expenseCategory = 'sport';
-    } else if (/(dori|apteka|doktor|vrach|tahlil|analiz|vitamin|davolanish)/.test(expLower)) {
-      expenseCategory = 'salomatlik';
-    } else if (/(kitob|kurs|dars|kitoblar|repetitor|talim|universitet)/.test(expLower)) {
-      expenseCategory = 'talim';
-    } else {
-      expenseCategory = 'shaxsiy';
-    }
+    expenseCategory = classifyExpenseCategory(normalized);
   }
 
   // 6. Health & Supplements (Qabul) detection
@@ -1467,7 +1522,7 @@ export function processEntityCreationFromParsed(
       return { success: false, error: taskBuild.error, promptClarification: true };
     }
 
-    const dateLabel = formatUzbekDateLabel(taskBuild.payload.date, taskBuild.payload.time);
+    const dateLabel = formatUzbekDateLabel(taskBuild.payload.date, taskBuild.payload.time, defaultDate);
     return {
       success: true,
       entityType: taskBuild.payload.category,
@@ -1488,7 +1543,7 @@ export function processEntityCreationFromParsed(
       success: true,
       entityType: 'faoliyat',
       payload: actBuild.payload,
-      feedbackText: `🏃 Bajarilgan faoliyat saqlandi: **"${actBuild.payload.title}"** (${formatUzbekDateLabel(actBuild.payload.localDate)}${durPart}${qtyPart})`,
+      feedbackText: `🏃 Bajarilgan faoliyat saqlandi: **"${actBuild.payload.title}"** (${formatUzbekDateLabel(actBuild.payload.localDate, undefined, defaultDate)}${durPart}${qtyPart})`,
     };
   }
 
