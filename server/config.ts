@@ -17,6 +17,8 @@ export interface ServerConfig {
   allowDemoAuth: boolean;
   supabaseUrl?: string;
   supabaseServiceRoleKey?: string;
+  /** Protects /api/cron/* and /api/telegram/setup; those stay closed while it is missing or short. */
+  cronSecret?: string;
 }
 
 const INSECURE_SECRET_PATTERNS = [
@@ -105,6 +107,9 @@ export function validateServerConfig(env: Record<string, string | undefined> = p
   // In production, demo mode is ALWAYS strictly disabled, regardless of ALLOW_DEMO_AUTH setting.
   const allowDemoAuth = isProd ? false : env.ALLOW_DEMO_AUTH === 'true';
 
+  // 5. CRON_SECRET: optional, so a missing value only switches reminders off, not the whole app.
+  const cronSecret = env.CRON_SECRET?.trim();
+
   return {
     nodeEnv,
     isProd,
@@ -117,5 +122,6 @@ export function validateServerConfig(env: Record<string, string | undefined> = p
       supabaseServiceRoleKey && !supabaseServiceRoleKey.includes('MY_SUPABASE')
         ? supabaseServiceRoleKey
         : undefined,
+    cronSecret: cronSecret && cronSecret.length >= 32 ? cronSecret : undefined,
   };
 }

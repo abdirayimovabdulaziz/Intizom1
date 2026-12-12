@@ -465,6 +465,38 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.removeEventListener('online', handleOnline);
   }, [executeSave]);
 
+  // The Telegram bot can add entries while the Mini App sits in the background. On return, load
+  // the newer cloud copy, but only when nothing here is unsaved; otherwise the normal conflict
+  // rules decide on the next save.
+  useEffect(() => {
+    let fetching = false;
+    const isClean = () =>
+      syncStatusRef.current === 'idle' &&
+      !isSavingRef.current &&
+      !debounceTimerRef.current &&
+      lastSyncedJsonRef.current !== null &&
+      stableStringify(getCurrentSnapshot()) === lastSyncedJsonRef.current;
+
+    const onVisible = async () => {
+      if (document.visibilityState !== 'visible' || fetching) return;
+      if (!isInitialLoadDoneRef.current || !userRef.current || !isClean()) return;
+      fetching = true;
+      try {
+        const accountId = userRef.current.id;
+        const cloud = await apiFetchCloudState();
+        const record = cloud.success ? cloud.record : null;
+        if (!record || record.revision <= (cloudRevisionRef.current ?? 0)) return;
+        // Re-check after the network round-trip: the user may have edited something meanwhile.
+        if (userRef.current?.id !== accountId || !isClean()) return;
+        if (importSnapshot(record.snapshot)) commitRevision(record.revision, accountId);
+      } finally {
+        fetching = false;
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [commitRevision, getCurrentSnapshot, importSnapshot]);
+
   // Flush the debounced save when the Mini App is hidden/closed, so the last edit is not lost.
   useEffect(() => {
     const onHide = () => {

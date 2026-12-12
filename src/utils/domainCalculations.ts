@@ -1979,6 +1979,10 @@ export function parseAndValidateBackup(
       return { isValid: false, error: "AI yordamchisi (aiEnabled) boolean bo'lishi shart." };
     }
 
+    if (s.botReminders !== undefined && typeof s.botReminders !== 'boolean') {
+      return { isValid: false, error: "Bot eslatmalari (botReminders) boolean bo'lishi shart." };
+    }
+
     if (s.monthlyExpenseBudget !== undefined && s.monthlyExpenseBudget !== null) {
       if (typeof s.monthlyExpenseBudget !== 'number' || !Number.isFinite(s.monthlyExpenseBudget) || s.monthlyExpenseBudget < 0) {
         return { isValid: false, error: "Oylik byudjet (monthlyExpenseBudget) manfiy bo'lmagan chekli son bo'lishi shart." };
@@ -1997,6 +2001,7 @@ export function parseAndValidateBackup(
       ...(s.monthlyExpenseBudget !== undefined && s.monthlyExpenseBudget !== null
         ? { monthlyExpenseBudget: s.monthlyExpenseBudget }
         : {}),
+      ...(s.botReminders !== undefined ? { botReminders: s.botReminders } : {}),
     };
   }
 

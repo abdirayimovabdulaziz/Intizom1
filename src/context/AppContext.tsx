@@ -164,7 +164,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     {
       id: 'msg-init-clean',
       sender: 'bot',
-      text: `👋 **Assalomu alaykum${telegramFirstName ? `, ${telegramFirstName}` : ''}!**\n\nMen sizning shaxsiy **Kunlik Yordamchingizman**.\nBarcha namunaviy ma'lumotlar tozalandi va tizim haqiqiy foydalanishga to'liq shay holatga keltirildi.\n\nSiz menga to'g'ridan-to'g'ri o'zbek tilida yozishingiz mumkin:\n• \`harajat: 45000 tushlik\`\n• \`vazifa: ertaga soat 15:30 hisobot yuborish\`\n• \`odat: har kuni 5g kreatin\`\n• \`maqsad: 300 bet kitob o'qish\`\n\nYoki pastdagi "Mini App'ni ochish" tugmasini bosing! 🚀`,
+      text: `👋 **Assalomu alaykum${telegramFirstName ? `, ${telegramFirstName}` : ''}!**\n\nMen **Reja Intizom** — sizning shaxsiy yordamchingizman.\n\nSiz menga to'g'ridan-to'g'ri o'zbek tilida yozishingiz mumkin:\n• \`harajat: 45000 tushlik\`\n• \`vazifa: ertaga soat 15:30 hisobot yuborish\`\n• \`odat: har kuni 5g kreatin\`\n• \`maqsad: 300 bet kitob o'qish\`\n\nYoki pastdagi "Mini App'ni ochish" tugmasini bosing! 🚀`,
       timestamp: '09:00',
       actions: [
         {
@@ -285,7 +285,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_MSGS);
-      return saved ? JSON.parse(saved) : defaultMessages;
+      if (!saved) return defaultMessages;
+      // The greeting is saved with the history: refresh it so it never shows an old app name
+      return (JSON.parse(saved) as ChatMessage[]).map(m =>
+        m.id === defaultMessages[0].id ? { ...m, text: defaultMessages[0].text } : m
+      );
     } catch {
       return defaultMessages;
     }
@@ -666,7 +670,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const exportAllDataAsJson = () => {
     const backupData = {
-      appName: 'Kunlik Yordamchi',
+      appName: 'Reja Intizom',
       exportDate: new Date().toISOString(),
       tasks,
       habits,
@@ -680,7 +684,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `kunlik-yordamchi-backup-${formatDateYMD(new Date())}.json`;
+    a.download = `reja-intizom-backup-${formatDateYMD(new Date())}.json`;
     a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
@@ -1386,7 +1390,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         {
           id: generateEntityId('cmd-help'),
           sender: 'bot',
-          text: `ℹ️ **Kunlik Yordamchi buyruqlari:**\n\n• \`/bugun\` - Bugungi ishlar ro'yxati\n• \`/harajat\` - Xarajatlar tahlili\n• \`/salomatlik\` - Kreatin, l-arginin, asalli suv qabullari\n• \`/reja\` - Ertalabki rejalashtirish\n• \`/sarhisob\` - Kechki hisobot\n\n**Misollar:**\n• \`harajat: 45000 tushlik\`\n• \`5g kreatin\`\n• \`l-arginin ichdim\`\n• \`vazifa: ertaga soat 15:30 hisobot yuborish\``,
+          text: `ℹ️ **Reja Intizom buyruqlari:**\n\n• \`/bugun\` - Bugungi ishlar ro'yxati\n• \`/harajat\` - Xarajatlar tahlili\n• \`/salomatlik\` - Kreatin, l-arginin, asalli suv qabullari\n• \`/reja\` - Ertalabki rejalashtirish\n• \`/sarhisob\` - Kechki hisobot\n\n**Misollar:**\n• \`harajat: 45000 tushlik\`\n• \`5g kreatin\`\n• \`l-arginin ichdim\`\n• \`vazifa: ertaga soat 15:30 hisobot yuborish\``,
           timestamp: timeStr,
           actions: [
             {
@@ -1948,7 +1952,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setMessages(prev => [...prev, reminderMsg]);
     setActiveNotification({
-      title: 'Kunlik Yordamchi Eslatmasi',
+      title: 'Reja Intizom Eslatmasi',
       body: `${title} - bajarish vaqti bo'ldi!`,
       taskId,
     });

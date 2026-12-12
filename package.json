@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "test": "tsx src/__tests__/domainCalculations.test.ts && tsx src/__tests__/uzbekNlp.test.ts && tsx src/__tests__/telegramAuth.test.ts && tsx src/__tests__/backendSync.test.ts && tsx src/__tests__/productionConfig.test.ts && tsx src/__tests__/taskStateAndUndo.test.ts && tsx src/__tests__/workflowIntegration.test.ts && tsx src/__tests__/serverSecurity.test.ts && tsx src/__tests__/syncLogic.test.ts && tsx src/__tests__/domainFixes.test.ts && tsx src/__tests__/vercelHandler.test.ts"
+    "test": "tsx src/__tests__/domainCalculations.test.ts && tsx src/__tests__/uzbekNlp.test.ts && tsx src/__tests__/telegramAuth.test.ts && tsx src/__tests__/backendSync.test.ts && tsx src/__tests__/productionConfig.test.ts && tsx src/__tests__/taskStateAndUndo.test.ts && tsx src/__tests__/workflowIntegration.test.ts && tsx src/__tests__/serverSecurity.test.ts && tsx src/__tests__/syncLogic.test.ts && tsx src/__tests__/domainFixes.test.ts && tsx src/__tests__/vercelHandler.test.ts && tsx src/__tests__/telegramBot.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

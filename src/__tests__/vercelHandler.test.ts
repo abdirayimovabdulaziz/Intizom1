@@ -32,7 +32,7 @@ async function run() {
     for (const url of ['/api/health?__path=health', '/api?__path=health']) {
       const res = await fetch(base + url);
       assert.strictEqual(res.status, 200, url);
-      assert.strictEqual((await res.json()).appName, 'Kunlik Yordamchi API');
+      assert.strictEqual((await res.json()).appName, 'Reja Intizom API');
     }
     const state = await fetch(`${base}/api?__path=sync/state`);
     assert.strictEqual(state.status, 401);

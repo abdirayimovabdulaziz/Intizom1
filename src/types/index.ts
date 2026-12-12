@@ -224,6 +224,8 @@ export interface UserSettings {
   reminderSound: boolean;
   aiEnabled: boolean;
   monthlyExpenseBudget?: number;
+  /** Morning / evening messages from the Telegram bot. Missing means switched on. */
+  botReminders?: boolean;
 }
 
 export type MiniAppTab =

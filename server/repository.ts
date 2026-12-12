@@ -96,6 +96,11 @@ export class InMemoryUserStateRepository implements IUserStateRepository {
     };
   }
 
+  /** Used by the in-memory bot store (dev/test) to find users with reminders. */
+  all(): UserSnapshotRecord[] {
+    return JSON.parse(JSON.stringify([...this.records.values()]));
+  }
+
   // Helper for test resets
   clear(): void {
     this.records.clear();

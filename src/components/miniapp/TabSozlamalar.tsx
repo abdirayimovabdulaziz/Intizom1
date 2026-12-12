@@ -30,6 +30,7 @@ export const TabSozlamalar: React.FC = () => {
   const [eveningTime, setEveningTime] = useState(settings.eveningTime);
   const [monthlyExpenseBudget, setMonthlyExpenseBudget] = useState(settings.monthlyExpenseBudget ?? 3500000);
   const [reminderSound, setReminderSound] = useState(settings.reminderSound);
+  const [botReminders, setBotReminders] = useState(settings.botReminders !== false);
   const [isSaved, setIsSaved] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
 
@@ -45,6 +46,7 @@ export const TabSozlamalar: React.FC = () => {
     setEveningTime(settings.eveningTime);
     setMonthlyExpenseBudget(settings.monthlyExpenseBudget ?? 3500000);
     setReminderSound(settings.reminderSound);
+    setBotReminders(settings.botReminders !== false);
   }, [
     settings.name,
     settings.username,
@@ -53,6 +55,7 @@ export const TabSozlamalar: React.FC = () => {
     settings.eveningTime,
     settings.monthlyExpenseBudget,
     settings.reminderSound,
+    settings.botReminders,
   ]);
 
   const handleSave = (e: React.FormEvent) => {
@@ -65,6 +68,7 @@ export const TabSozlamalar: React.FC = () => {
       eveningTime,
       monthlyExpenseBudget: Number(monthlyExpenseBudget),
       reminderSound,
+      botReminders,
     });
     triggerHaptic('success');
     setIsSaved(true);
@@ -189,6 +193,21 @@ export const TabSozlamalar: React.FC = () => {
               />
             </div>
           </div>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span>
+              <span className="text-xs font-medium text-slate-200 block">Telegram bot eslatmalari</span>
+              <span className="text-[11px] text-slate-400">
+                Bot shu vaqtlarda kun rejasi va kun yakunini chatga yuboradi
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={botReminders}
+              onChange={(e) => setBotReminders(e.target.checked)}
+              className="w-4 h-4 rounded text-sky-600 accent-sky-500 cursor-pointer shrink-0"
+            />
+          </label>
 
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">

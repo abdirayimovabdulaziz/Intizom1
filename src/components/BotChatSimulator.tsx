@@ -84,10 +84,10 @@ export const BotChatSimulator: React.FC = () => {
           </div>
           <div>
             <div className="flex items-center gap-1.5">
-              <h2 className="font-semibold text-sm text-white">Kunlik Yordamchi</h2>
+              <h2 className="font-semibold text-sm text-white">Reja Intizom</h2>
               <span className="text-[10px] bg-sky-500/20 text-sky-400 font-medium px-1.5 py-0.5 rounded">bot</span>
             </div>
-            <p className="text-xs text-sky-400">onlayn • @KunlikYordamchiBot</p>
+            <p className="text-xs text-sky-400">onlayn • @rejaintizombot</p>
           </div>
         </div>
 
@@ -212,7 +212,7 @@ export const BotChatSimulator: React.FC = () => {
         {isAiProcessing && (
           <div className="flex items-center gap-2 text-slate-400 text-xs py-1 px-3 bg-slate-800/50 rounded-full w-fit">
             <Sparkles className="w-3.5 h-3.5 text-sky-400 animate-spin" />
-            <span>Kunlik Yordamchi tahlil qilmoqda...</span>
+            <span>Reja Intizom tahlil qilmoqda...</span>
           </div>
         )}
 

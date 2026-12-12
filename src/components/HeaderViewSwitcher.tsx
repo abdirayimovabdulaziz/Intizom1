@@ -15,7 +15,7 @@ export const HeaderViewSwitcher: React.FC = () => {
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="font-bold text-base tracking-tight text-white">Kunlik Yordamchi</h1>
+              <h1 className="font-bold text-base tracking-tight text-white">Reja Intizom</h1>
               <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-400 border border-sky-500/30">
                 Telegram AI
               </span>
